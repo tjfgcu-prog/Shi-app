@@ -21,6 +21,7 @@ import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.UserProfileProvider
+import com.lianyu.ai.feature.chat.voice.VoiceSynthState
 
 import com.lianyu.ai.feature.notification.NotificationHelper
 
@@ -65,6 +66,8 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
         AppLog.init(this)
         installCrashRecorder()
         instance = this
+        // 读回聊天语音的状态；上个进程没做完的（排队中、合成中）一律改成"对方还在思考"
+        VoiceSynthState.attach(this)
         // 新进程启动 = 本地模型一定不在内存里：把开关复位为关，保证开关等于"模型是否真的在运行"
         getSharedPreferences("gguf_model_prefs", MODE_PRIVATE).edit().putBoolean("gguf_enabled", false).apply()
         // 读上次退出原因放到后台线程，不拖慢冷启动
