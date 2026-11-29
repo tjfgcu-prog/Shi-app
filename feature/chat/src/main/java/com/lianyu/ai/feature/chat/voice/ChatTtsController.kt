@@ -43,15 +43,25 @@ class ChatTtsController(
         isVoiceReplyEnabled() && ttsService.getCurrentProvider() == TtsProvider.BREEZE
 
     /**
-     * 合成一段语音回复。
-     * @param sidOverride 指定本地音色编号（如"换个声音重读"）；null = 用角色设置/全局设置
+     * 当前语音引擎一条语音最多允许合成多久（从真正开始合成算起）。
+     * Breeze（3B 参数）在手机上很慢，而且重启 App 后第一条还要先加载模型，给足时间；
+     * 其它引擎在 LLM 同时推理（如摘要）时也可能很慢，10 秒太短 → 60 秒。
+     */
+    fun synthTimeoutMs(): Long =
+        if (ttsService.getCurrentProvider() == TtsProvider.BREEZE) BREEZE_SYNTH_TIMEOUT_MS else LOCAL_SYNTH_TIMEOUT_MS
+
+    /**
+     * 合成一段语音回复。同一时间只合成一条（共用一把引擎锁，聊天语音和详情页"试听"互相排队）。
+     * @param sidOverride 指定本地音色编号（如详情页"试听"）；null = 用角色设置/全局设置
      * @param speedOverride 指定语速；null = 用角色设置/全局设置
-     * @return (音频文件路径, 实际时长秒) 或 null（合成失败/文本为空）
+     * @param beforeSynthesize 拿到引擎锁后、真正开始合成前调用；返回 false 表示这次合成已经没人要了，直接放弃
+     * @return (音频文件路径, 实际时长秒) 或 null（合成失败/超时/文本为空/被放弃）
      */
     suspend fun synthesizeVoiceReply(
         text: String,
         sidOverride: Int? = null,
-        speedOverride: Float? = null
+        speedOverride: Float? = null,
+        beforeSynthesize: () -> Boolean = { true }
     ): Pair<String, Int>? {
         val cfg = configProvider()
         val (companionSid, companionSpeed) = runCatching { voiceOverrideProvider() }.getOrDefault(null to null)
@@ -61,15 +71,10 @@ class ChatTtsController(
         if (cleaned.isBlank()) return null
 
         val path = try {
-            // 多段回复会同时排队合成：先串行（超时只从轮到自己时开始算），
-            // 并且本地 VITS 在 LLM 同时推理（如剧情摘要）时会很慢，10 秒太短 → 放宽到 60 秒。
-            // Breeze（3B 参数）在手机上很慢，而且重启 App 后第一条还要先加载模型，给足时间
-            val timeoutMs = if (ttsService.getCurrentProvider() == TtsProvider.BREEZE) {
-                BREEZE_SYNTH_TIMEOUT_MS
-            } else {
-                LOCAL_SYNTH_TIMEOUT_MS
-            }
+            // 串行：超时只从轮到自己、真正开始合成时算起
+            val timeoutMs = synthTimeoutMs()
             synthMutex.withLock {
+                if (!beforeSynthesize()) return@withLock null
                 withTimeoutOrNull(timeoutMs) { ttsService.synthesize(cleaned, null, speed, sid) }
             }
         } catch (e: Exception) {
