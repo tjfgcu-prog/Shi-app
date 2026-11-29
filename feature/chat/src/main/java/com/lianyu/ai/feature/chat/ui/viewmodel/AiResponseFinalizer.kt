@@ -15,20 +15,15 @@ import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.feature.chat.data.ChatContextResolver
 import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
 import com.lianyu.ai.feature.chat.voice.ChatTtsController
-import com.lianyu.ai.feature.chat.voice.VoiceSynthState
+import com.lianyu.ai.feature.chat.voice.VoiceSynthQueue
 import com.lianyu.ai.database.model.MessageType
 import com.lianyu.ai.common.AppSettingsStore
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-
-/** 语音合成升级任务专用的进程级作用域：不随聊天页销毁而取消 */
-private val voiceUpgradeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /** 语音回复模式下，单个气泡最多多少字（单条语音最长约 60 秒，中文约 4~5 字/秒，留出余量） */
 private const val VOICE_CHUNK_MAX_CHARS = 200
@@ -284,40 +279,16 @@ class AiResponseFinalizer(
     }
 
     /**
-     * 语音回复模式下，消息文字先落库展示，这里异步合成语音，成功后把该消息原地升级为语音气泡。
-     * 用进程级作用域 [voiceUpgradeScope]（不是 applicationApiScope：它属于 ChatViewModel 实例，
-     * 离开聊天页 onCleared 时会被取消），这样用户切走聊天页后，语音合成仍会继续完成并正确更新消息。
-     * 合成期间气泡的语音条位置显示"正在说话……"（见 [VoiceSynthState]）；
-     * 合成失败或超时：消息保持文字形式，语音条位置改显示"对方还在思考"。
+     * 语音回复模式下，消息文字先落库展示，再把它排进全局语音合成队列（见 [VoiceSynthQueue]）：
+     * 没有语音在合成时立刻开始，否则排队等候；合成成功后该消息原地升级为语音气泡，
+     * 合成失败或超时则语音条位置显示"对方还在思考"，长按可重新合成。
+     * 队列是进程级的，用户切走聊天页后合成仍会继续。
      */
     private fun scheduleVoiceUpgrade(messageId: Long, text: String) {
         if (!chatTtsController.isVoiceReplyEnabled()) return
-        // 清洗后没有可朗读内容（纯动作描写、纯表情等）：没东西可合成，消息保持文字，不显示"正在说话……"
+        // 清洗后没有可朗读内容（纯动作描写、纯表情等）：没东西可合成，消息保持文字，不进队列
         if (!chatTtsController.hasSpeakableText(text)) return
-        VoiceSynthState.start(messageId)
-        voiceUpgradeScope.launch {
-            try {
-                val startedAt = System.currentTimeMillis()
-                val result = chatTtsController.synthesizeVoiceReply(text)
-                if (result != null) {
-                    val (path, duration) = result
-                    chatRepository.updateMessageAsVoice(
-                        messageId,
-                        com.lianyu.ai.common.VoiceMessageCodec.encode(duration, text),
-                        path
-                    )
-                    VoiceSynthState.clear(messageId)
-                    ChatDebugLog.log("[TTS] 语音合成成功 id=$messageId, 耗时=${System.currentTimeMillis() - startedAt}ms, 语音${duration}秒")
-                } else {
-                    VoiceSynthState.markFailed(messageId)
-                    SecureLog.w("ChatViewModel", "voice synthesis failed, message stays as text (id=$messageId)")
-                    ChatDebugLog.log("[TTS] 语音合成失败/超时，消息保持文字 id=$messageId, 原因=${com.lianyu.ai.network.tts.CrispAsrTtsProvider.lastError ?: com.lianyu.ai.network.tts.SherpaLocalTtsProvider.lastError}")
-                }
-            } catch (e: Exception) {
-                VoiceSynthState.markFailed(messageId)
-                SecureLog.w("ChatViewModel", "voice upgrade failed for id=$messageId: ${e.message}")
-            }
-        }
+        VoiceSynthQueue.enqueue(messageId, companionId, text, chatTtsController, chatRepository)
     }
 
     private fun splitIntoSegments(text: String): List<String> {

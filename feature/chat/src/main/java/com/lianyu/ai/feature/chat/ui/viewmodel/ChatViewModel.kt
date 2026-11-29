@@ -27,7 +27,9 @@ import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.feature.chat.data.ChatContextResolver
 import com.lianyu.ai.feature.chat.R
 import com.lianyu.ai.feature.chat.voice.ChatTtsController
+import com.lianyu.ai.feature.chat.voice.VoiceSynthQueue
 import com.lianyu.ai.feature.chat.voice.VoiceSynthState
+import com.lianyu.ai.feature.chat.voice.VoiceSynthStatus
 
 import com.lianyu.ai.network.tts.ChatTtsConfig
 import com.lianyu.ai.network.tts.ChatTtsMode
@@ -41,6 +43,7 @@ import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.UserProfileProvider
 import com.lianyu.ai.network.ChatTypingState
 import com.lianyu.ai.network.tts.TtsService
+import com.lianyu.ai.network.tts.VoiceAudioStore
 
 
 import com.lianyu.ai.common.AppSettingsStore
@@ -896,6 +899,7 @@ class ChatViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 chatRepository.clearChatHistory(companionId)
+                VoiceSynthQueue.discardCompanion(companionId)
                 memoryProvider.clearStoryContext(companionId)
                 _olderMessages.value = emptyList()
                 _reachedEnd = false
@@ -909,6 +913,7 @@ class ChatViewModel(
     fun recallMessage(message: ChatMessage) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                VoiceSynthQueue.discard(message.id)
                 chatRepository.deleteMessage(message)
                 SecureLog.d("ChatViewModel", "消息已撤回: id=${message.id}")
             } catch (e: Exception) {
@@ -932,6 +937,7 @@ class ChatViewModel(
             turnState.reset()
             _isRegenerating.value = true
             try {
+                VoiceSynthQueue.discard(targetMessage.id)
                 chatRepository.deleteMessage(targetMessage)
                 // [P1 FIX] 重生成使用用户设置的上下文条数，不再写死 100
                 val allMessages = contextResolver.getHistoryForAi(companionId)
@@ -963,16 +969,6 @@ class ChatViewModel(
             android.widget.Toast.makeText(getApplication<Application>(), message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
-
-    /** 当前选中的本地语音模型有多少个音色 */
-    private suspend fun localSpeakerCount(): Int {
-        val prefs = com.lianyu.ai.network.tts.LocalTtsPreferences(getApplication<Application>())
-        return com.lianyu.ai.network.tts.LocalTtsCatalog.findById(prefs.selectedModelId.first()).numSpeakers
-    }
-
-    /** 从语音文件名（local_s<sid>_…）读回合成时用的音色编号；旧语音没有则返回 null */
-    private fun sidFromAudioPath(path: String): Int? =
-        Regex("_s(\\d+)_").find(java.io.File(path).name)?.groupValues?.get(1)?.toIntOrNull()
 
     private val _previewingVoice = MutableStateFlow(false)
 
@@ -1010,128 +1006,75 @@ class ChatViewModel(
         }
     }
 
-    /** 长按语音"换个声音重读"：随机换一个本地音色，用原文重新合成并替换这条语音 */
-    fun rereadWithAnotherVoice(message: ChatMessage) {
-        val text = com.lianyu.ai.common.VoiceMessageCodec.extractText(message.content) ?: return
-        if (ttsService.getCurrentProvider() != com.lianyu.ai.network.tts.TtsProvider.LOCAL) {
-            showToast("只有「本地」语音才能换音色")
-            return
-        }
-        if (!resynthesizingIds.add(message.id)) return
-        applicationApiScope.launch {
-            try {
-                val count = localSpeakerCount()
-                if (count <= 1) {
-                    showToast("当前本地语音模型只有一个音色")
-                    return@launch
-                }
-                val current = sidFromAudioPath(message.linkString)
-                var sid: Int
-                do {
-                    sid = kotlin.random.Random.nextInt(count)
-                } while (sid == current)
-                VoiceSynthState.start(message.id)
-                val result = chatTtsController.synthesizeVoiceReply(text, sid, null)
-                if (result != null) {
-                    chatRepository.updateMessageAsVoice(
-                        message.id,
-                        com.lianyu.ai.common.VoiceMessageCodec.encode(result.second, text),
-                        result.first
-                    )
-                    showToast("已换成音色 #$sid，喜欢的话长按选「设为该角色默认音色」")
-                } else {
-                    showToast("换声音失败：${com.lianyu.ai.network.tts.SherpaLocalTtsProvider.lastError ?: "合成失败"}")
-                }
-            } catch (e: Exception) {
-                SecureLog.w("ChatViewModel", "rereadWithAnotherVoice failed: ${e.message}")
-            } finally {
-                VoiceSynthState.clear(message.id)
-                resynthesizingIds.remove(message.id)
-            }
-        }
-    }
-
-    /** 把这条语音用的音色设为本角色的默认音色 */
-    fun setDefaultVoiceFromMessage(message: ChatMessage) {
-        val sid = sidFromAudioPath(message.linkString)
-        if (sid == null) {
-            showToast("这条语音没有记录音色（旧语音），先点「换个声音重读」再设置")
-            return
-        }
-        applicationApiScope.launch {
-            chatDetailSettingsStore.updateSettings(companionId) { it.copy(voiceSid = sid) }
-            showToast("已把音色 #$sid 设为本角色的默认音色")
-        }
-    }
-
     /**
-     * 用户编辑 AI 发出的消息：原地替换文字，这条消息仍然算 AI 发的。
-     * 语音消息会用新文字重新合成语音。
+     * 用户编辑 AI 发出的消息：先把文字原地改成功（这条消息仍然算 AI 发的）。
+     * 语音回复开着时，改完自动重新合成语音（原来是纯文字的也一样）：旧语音立刻删除，
+     * 新语音走全局合成队列，没人在合成就马上开始，否则排队。语音回复没开就只改文字。
+     * 排队中/合成中的消息不能编辑（菜单里不显示"编辑"）。
+     * 运行在应用级作用域：改完马上退出聊天页，也会把重新合成排进队列。
      */
     fun editAiMessage(message: ChatMessage, newText: String) {
         val text = newText.trim()
         if (text.isEmpty() || message.isFromUser) return
-        val isVoice = message.type == com.lianyu.ai.database.model.MessageType.VOICE
-        applicationApiScope.launch {
+        val status = VoiceSynthState.statusOf(message.id)
+        if (status == VoiceSynthStatus.WAITING || status == VoiceSynthStatus.SYNTHESIZING) return
+        val wasVoice = message.type == MessageType.VOICE || message.content.startsWith("[语音]")
+        chatBackgroundScope.launch {
             try {
-                if (isVoice) {
-                    VoiceSynthState.start(message.id)
-                    val result = chatTtsController.synthesizeVoiceReply(text)
-                    if (result == null) {
-                        showToast("语音合成失败，消息没有修改")
-                        return@launch
-                    }
-                    chatRepository.updateMessageAsVoice(
-                        message.id,
-                        com.lianyu.ai.common.VoiceMessageCodec.encode(result.second, text),
-                        result.first
-                    )
+                if (wasVoice) {
+                    chatRepository.replaceMessageWithText(message.id, text)
+                    VoiceAudioStore.delete(message.linkString)
                 } else {
                     chatRepository.updateMessageContent(message.id, text)
                 }
+                // 旧的"对方还在思考"跟着旧语音一起作废
+                VoiceSynthState.clear(message.id)
                 // 上下文缓存是按"最后一条消息的 id"判断过期的，编辑不会改 id，
                 // 必须手动清掉缓存，AI 下一轮才会读到修改后的文字
                 contextResolver.clearCache(companionId)
+                if (chatTtsController.isVoiceReplyEnabled() && chatTtsController.hasSpeakableText(text)) {
+                    VoiceSynthQueue.enqueue(message.id, companionId, text, chatTtsController, chatRepository)
+                }
             } catch (e: Exception) {
                 SecureLog.w("ChatViewModel", "editAiMessage failed: ${e.message}")
                 showToast("修改失败")
-            } finally {
-                if (isVoice) VoiceSynthState.clear(message.id)
             }
         }
     }
 
-    /** 正在重新合成语音的消息 id，防止连点重复合成 */
-    private val resynthesizingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
-
     /**
-     * 语音文件丢失（如被清理）后，用消息里保存的原文重新合成，并让消息指向新文件。
-     * 运行在应用级作用域：中途离开聊天页也会完成。
+     * 长按"对方还在思考"：重新合成。原语音（如果还有）先删除，消息变回文字，再进合成队列：
+     * 没人在合成就马上开始，否则排队。排队中/合成中的不处理。
      */
-    fun resynthesizeVoice(message: ChatMessage) {
-        val text = com.lianyu.ai.common.VoiceMessageCodec.extractText(message.content) ?: return
-        if (!resynthesizingIds.add(message.id)) return
-        applicationApiScope.launch {
+    fun retryVoice(message: ChatMessage) {
+        if (message.isFromUser) return
+        val status = VoiceSynthState.statusOf(message.id)
+        if (status == VoiceSynthStatus.WAITING || status == VoiceSynthStatus.SYNTHESIZING) return
+        val wasVoice = message.type == MessageType.VOICE || message.content.startsWith("[语音]")
+        val text = (if (wasVoice) com.lianyu.ai.common.VoiceMessageCodec.extractText(message.content) else message.content)
+            ?.trim().orEmpty()
+        if (text.isEmpty()) return
+        chatBackgroundScope.launch {
             try {
-                VoiceSynthState.start(message.id)
-                val result = chatTtsController.synthesizeVoiceReply(text)
-                if (result != null) {
-                    val (path, duration) = result
-                    chatRepository.updateMessageAsVoice(
-                        message.id,
-                        com.lianyu.ai.common.VoiceMessageCodec.encode(duration, text),
-                        path
-                    )
+                if (wasVoice) {
+                    chatRepository.replaceMessageWithText(message.id, text)
+                    VoiceAudioStore.delete(message.linkString)
+                }
+                if (chatTtsController.hasSpeakableText(text)) {
+                    VoiceSynthQueue.enqueue(message.id, companionId, text, chatTtsController, chatRepository)
                 } else {
-                    ChatDebugLog.log("[TTS] 重新合成失败 id=${message.id}, 原因=${com.lianyu.ai.network.tts.SherpaLocalTtsProvider.lastError}")
+                    VoiceSynthState.clear(message.id)
                 }
             } catch (e: Exception) {
-                SecureLog.w("ChatViewModel", "resynthesizeVoice failed: ${e.message}")
-            } finally {
-                VoiceSynthState.clear(message.id)
-                resynthesizingIds.remove(message.id)
+                SecureLog.w("ChatViewModel", "retryVoice failed: ${e.message}")
+                showToast("重新合成失败")
             }
         }
+    }
+
+    /** 长按"准备说……"：停止排队，这条显示"对方还在思考"。已经在合成的不能停。 */
+    fun cancelQueuedVoice(message: ChatMessage) {
+        VoiceSynthQueue.cancelWaiting(message.id)
     }
 
     /**
