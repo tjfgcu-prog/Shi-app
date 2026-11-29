@@ -2,8 +2,12 @@ package com.lianyu.ai
 
 import android.app.Activity
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -67,6 +71,12 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.PersonOutline
 import kotlinx.coroutines.launch
+
+// 页面转场参数：旧页淡出 → 新页淡入（延迟到旧页淡出结束），位移为屏宽的 1/NAV_SLIDE_DIVISOR
+private const val NAV_FADE_OUT_MS = 90
+private const val NAV_FADE_IN_MS = 210
+private const val NAV_SLIDE_MS = 300
+private const val NAV_SLIDE_DIVISOR = 12
 
 /**
  * 主界面 — NavHost + Pager + Scaffold 编排。
@@ -166,19 +176,24 @@ fun MainScreen(mainActivity: Activity) {
             NavHost(
                 navController = navController,
                 startDestination = "home",
-                // 纯滑动、不淡入淡出：每个页面自带不透明背景，新页面整页盖住旧页面即可。
-                // 若再加淡入淡出，两个页面会同时半透明叠在一起（重影）。
+                // 先淡出旧页、再淡入新页，两个页面不会同时可见：
+                // 各页面背景同色，若同时可见（整页滑动或交叉淡入淡出）就看不出分界线，卡片被切开像拖影。
+                // 再叠加很小的横向位移，保留前进/后退的方向感。
                 enterTransition = {
-                    slideInHorizontally(animationSpec = tween(300, easing = FastOutSlowInEasing), initialOffsetX = { it })
+                    fadeIn(tween(NAV_FADE_IN_MS, delayMillis = NAV_FADE_OUT_MS, easing = LinearOutSlowInEasing)) +
+                        slideInHorizontally(tween(NAV_SLIDE_MS, easing = FastOutSlowInEasing)) { it / NAV_SLIDE_DIVISOR }
                 },
                 exitTransition = {
-                    slideOutHorizontally(animationSpec = tween(300, easing = FastOutSlowInEasing), targetOffsetX = { -it / 4 })
+                    fadeOut(tween(NAV_FADE_OUT_MS, easing = FastOutLinearInEasing)) +
+                        slideOutHorizontally(tween(NAV_SLIDE_MS, easing = FastOutSlowInEasing)) { -it / NAV_SLIDE_DIVISOR }
                 },
                 popEnterTransition = {
-                    slideInHorizontally(animationSpec = tween(300, easing = FastOutSlowInEasing), initialOffsetX = { -it / 4 })
+                    fadeIn(tween(NAV_FADE_IN_MS, delayMillis = NAV_FADE_OUT_MS, easing = LinearOutSlowInEasing)) +
+                        slideInHorizontally(tween(NAV_SLIDE_MS, easing = FastOutSlowInEasing)) { -it / NAV_SLIDE_DIVISOR }
                 },
                 popExitTransition = {
-                    slideOutHorizontally(animationSpec = tween(300, easing = FastOutSlowInEasing), targetOffsetX = { it })
+                    fadeOut(tween(NAV_FADE_OUT_MS, easing = FastOutLinearInEasing)) +
+                        slideOutHorizontally(tween(NAV_SLIDE_MS, easing = FastOutSlowInEasing)) { it / NAV_SLIDE_DIVISOR }
                 }
             ) {
                 // === 主页 Pager ===
