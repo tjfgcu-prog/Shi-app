@@ -77,8 +77,7 @@ class SherpaLocalTtsProvider : TtsProviderInterface, ConfigurableTtsProvider {
 
                 // 去掉首尾静音 + 统一响度，再落盘
                 val processed = AudioPostProcess.process(audio.samples, audio.sampleRate)
-                // 文件名带音色编号（local_s<sid>_…），"设为该角色默认音色"时从文件名读回
-                val outputFile = VoiceAudioStore.newFile(context, "local_s$sid", "wav")
+                val outputFile = VoiceAudioStore.newFile(context, "local", "wav")
                 LocalTtsWavWriter.writePcmToWav(processed, audio.sampleRate, outputFile)
                 // 真实波形：与音频同名的 .wf 伴随文件
                 VoiceWaveform.write(outputFile.absolutePath, VoiceWaveform.fromSamples(processed))
