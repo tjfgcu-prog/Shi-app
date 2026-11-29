@@ -2,6 +2,7 @@
 
 package com.lianyu.ai.feature.settings.ui.screen
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 
 import androidx.compose.animation.core.tween
@@ -144,6 +145,8 @@ fun SettingsScreen(
     var newConfigDialog by remember { mutableStateOf<ApiConfig?>(null) }
     var showProviderPicker by remember { mutableStateOf(false) }
     var showVisionModelSettings by remember { mutableStateOf(false) }
+    // 视觉模型设置是盖在本页上的一层：系统返回/右划手势先关掉这一层，而不是退出整个 AI 页
+    BackHandler(enabled = showVisionModelSettings) { showVisionModelSettings = false }
 
     var showApiTestDialog by remember { mutableStateOf(false) }
     var apiTestResult by remember { mutableStateOf<ApiTestDialogData?>(null) }
