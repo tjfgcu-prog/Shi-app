@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
 /**
- * 读写"剧情模式"开关。
+ * 读写"摘要模式"开关。
  * 开关存在聊天详情设置的 DataStore 里（与 feature:chat 共用同一份），这里直接按 JSON 读写，
  * 只动 storyModeEnabled 一个字段，避免依赖 feature:chat（与 feature:notification 的做法一致）。
  */
@@ -25,7 +25,7 @@ internal class StoryModeBackupStore(context: Context) {
         runCatching { raw?.let { json.parseToJsonElement(it) as? JsonObject } }.getOrNull()
             ?: JsonObject(emptyMap())
 
-    /** 读出已开启剧情模式的角色 ID。 */
+    /** 读出已开启摘要模式的角色 ID。 */
     suspend fun readEnabledIds(): Set<Long> {
         val map = decode(dataStore.data.first()[key])
         return map.entries.mapNotNull { (id, value) ->

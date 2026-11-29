@@ -42,7 +42,7 @@ class BackupExportService(private val context: Context) {
             groupMessages.addAll(raw.map { ChatMessageCrypto.decryptFromStorage(it).toSnapshot() })
         }
 
-        // 新增数据：我的信息、各角色专属设定、剧情模式开关、剧情摘要
+        // 新增数据：我的信息、各角色专属设定、摘要模式开关、摘要
         val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(context)
         val memoryProvider = ServiceRegistry.get(MemoryProvider::class.java)
         val storyEnabledIds = StoryModeBackupStore(context).readEnabledIds()
