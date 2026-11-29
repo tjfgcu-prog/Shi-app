@@ -2,20 +2,17 @@ package com.lianyu.ai
 
 import android.app.Activity
 import androidx.activity.ComponentActivity
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
@@ -124,7 +121,6 @@ fun MainScreen(mainActivity: Activity) {
     )
 
     val mainTabRoutes = bottomNavItems.map { it.route }
-    val showBottomBar = currentRoute in mainTabRoutes
 
     val pagerState = rememberPagerState(pageCount = { 3 })
     val coroutineScope = rememberCoroutineScope()
@@ -162,26 +158,7 @@ fun MainScreen(mainActivity: Activity) {
     val isDark by themeViewModel.isDarkTheme.collectAsStateWithLifecycle()
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            // 跟随页面转场淡入淡出并收放高度，而不是点击瞬间一下子消失/出现
-            AnimatedVisibility(
-                visible = showBottomBar,
-                enter = fadeIn(tween(300, easing = FastOutSlowInEasing)) +
-                    expandVertically(tween(300, easing = FastOutSlowInEasing)),
-                exit = fadeOut(tween(300, easing = FastOutSlowInEasing)) +
-                    shrinkVertically(tween(300, easing = FastOutSlowInEasing))
-            ) {
-                FloatingGlassBottomNav(
-                    items = bottomNavItems,
-                    currentIndex = pagerState.currentPage,
-                    onItemClick = { index ->
-                        lastTabPage = index
-                        coroutineScope.launch { pagerState.scrollToPage(index) }
-                    }
-                )
-            }
-        }
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { paddingValues ->
         Box(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(paddingValues)
@@ -206,41 +183,53 @@ fun MainScreen(mainActivity: Activity) {
             ) {
                 // === 主页 Pager ===
                 composable(MainRoute.Home.route) {
-                    HorizontalPager(
-                        state = pagerState,
-                        beyondViewportPageCount = 1,
-                        flingBehavior = PagerDefaults.flingBehavior(state = pagerState, snapPositionalThreshold = 0.4f),
-                        modifier = Modifier.fillMaxSize()
-                            .nestedScroll(angleNestedScrollConnection)
-                    ) { page ->
-                        // 🔒 性能修复：原来这里在 Pager 自带的滑动位移之上，又叠加了一层
-                        // 淡入淡出+缩放动画，且每一帧滚动都要重新计算三个页面各自的动画状态，
-                        // 快速来回切换时这部分计算叠加起来就会卡顿。Pager 的滑动本身已经足够
-                        // 表达"切换"这个动作，这里去掉多余的那层动画，只保留是否渲染的判断。
-                        if (page == pagerState.currentPage ||
-                            page == pagerState.currentPage - 1 ||
-                            page == pagerState.currentPage + 1
-                        ) {
-                            when (page) {
-                                0 -> HomeScreen(
-                                    onCompanionClick = { openCompanionChat(it) },
-                                    onGroupClick = { navController.navigate(MainRoute.GroupChat(it).route) },
-                                    onAddClick = { navController.navigate(MainRoute.CreateCompanion.route) },
-                                    onCreateGroupClick = { navController.navigate(MainRoute.CreateGroup.route) }
-                                )
-                                1 -> ContactsScreen(
-                                    onCompanionClick = { openCompanionChat(it) },
-                                    onAddClick = { navController.navigate(MainRoute.CreateCompanion.route) },
-                                    onEditClick = { navController.navigate(MainRoute.EditCompanion(it).route) },
-                                    onGroupClick = { navController.navigate(MainRoute.GroupChat(it).route) },
-                                    onCreateGroupClick = { navController.navigate(MainRoute.CreateGroup.route) }
-                                )
-                                2 -> ProfileScreen(
-                                    // 总设置
-                                    onGeneralSettingsClick = { navController.navigate(MainRoute.GeneralSettings.route) }
-                                )
+                    // 底栏属于主页本身：跳转到子页面时随主页一起被盖住，转场期间整体布局保持不变，
+                    // 不会因为底栏的显示/隐藏在动画每一帧重新布局整个页面（那样转场会卡顿）。
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        HorizontalPager(
+                            state = pagerState,
+                            beyondViewportPageCount = 1,
+                            flingBehavior = PagerDefaults.flingBehavior(state = pagerState, snapPositionalThreshold = 0.4f),
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                                .nestedScroll(angleNestedScrollConnection)
+                        ) { page ->
+                            // 🔒 性能修复：原来这里在 Pager 自带的滑动位移之上，又叠加了一层
+                            // 淡入淡出+缩放动画，且每一帧滚动都要重新计算三个页面各自的动画状态，
+                            // 快速来回切换时这部分计算叠加起来就会卡顿。Pager 的滑动本身已经足够
+                            // 表达"切换"这个动作，这里去掉多余的那层动画，只保留是否渲染的判断。
+                            if (page == pagerState.currentPage ||
+                                page == pagerState.currentPage - 1 ||
+                                page == pagerState.currentPage + 1
+                            ) {
+                                when (page) {
+                                    0 -> HomeScreen(
+                                        onCompanionClick = { openCompanionChat(it) },
+                                        onGroupClick = { navController.navigate(MainRoute.GroupChat(it).route) },
+                                        onAddClick = { navController.navigate(MainRoute.CreateCompanion.route) },
+                                        onCreateGroupClick = { navController.navigate(MainRoute.CreateGroup.route) }
+                                    )
+                                    1 -> ContactsScreen(
+                                        onCompanionClick = { openCompanionChat(it) },
+                                        onAddClick = { navController.navigate(MainRoute.CreateCompanion.route) },
+                                        onEditClick = { navController.navigate(MainRoute.EditCompanion(it).route) },
+                                        onGroupClick = { navController.navigate(MainRoute.GroupChat(it).route) },
+                                        onCreateGroupClick = { navController.navigate(MainRoute.CreateGroup.route) }
+                                    )
+                                    2 -> ProfileScreen(
+                                        // 总设置
+                                        onGeneralSettingsClick = { navController.navigate(MainRoute.GeneralSettings.route) }
+                                    )
+                                }
                             }
                         }
+                        FloatingGlassBottomNav(
+                            items = bottomNavItems,
+                            currentIndex = pagerState.currentPage,
+                            onItemClick = { index ->
+                                lastTabPage = index
+                                coroutineScope.launch { pagerState.scrollToPage(index) }
+                            }
+                        )
                     }
                 }
 
