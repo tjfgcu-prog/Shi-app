@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,8 +82,6 @@ import com.lianyu.ai.uicommon.theme.AdaptiveSizing
 import android.net.Uri
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 
@@ -288,24 +287,32 @@ fun ChatBubble(
     
     onRecall: ((ChatMessage) -> Unit)? = null,
     onRegenerate: ((ChatMessage) -> Unit)? = null,
-    onResynthesizeVoice: ((ChatMessage) -> Unit)? = null,
     onEditMessage: ((ChatMessage, String) -> Unit)? = null,
-    onRereadVoice: ((ChatMessage) -> Unit)? = null,
-    onSetDefaultVoice: ((ChatMessage) -> Unit)? = null,
+    onRetryVoice: ((ChatMessage) -> Unit)? = null,
+    onCancelQueuedVoice: ((ChatMessage) -> Unit)? = null,
     adaptiveSizing: AdaptiveSizing,
     isDarkTheme: Boolean
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
     var editText by remember { mutableStateOf("") }
-    // 这条消息的语音合成状态：合成中显示"正在说话……"，失败/超时显示"对方还在思考"，没有记录则正常显示
+    // 这条消息的语音状态：排队中"准备说……"，合成中"正在说话……"，失败/超时/中断"对方还在思考"，没有记录则正常显示
     val voiceSynthStates = VoiceSynthState.states.collectAsState()
     val voiceSynth by remember(message.id) { derivedStateOf { voiceSynthStates.value[message.id] } }
+    // 排队中/合成中的消息不能编辑（编辑会触发重新合成，和正在进行的合成冲突）
+    val voiceBusy = voiceSynth == VoiceSynthStatus.WAITING || voiceSynth == VoiceSynthStatus.SYNTHESIZING
     val isVoiceMessage = message.content.startsWith("[语音]") || message.type == MessageType.VOICE
     // 可编辑：语音消息，或普通文字消息（表情包 "[xxx]" 和图片不可编辑）
     val canEditMessage = isVoiceMessage ||
         (message.type == MessageType.TEXT && !(message.content.startsWith("[") && message.content.endsWith("]")))
     val hasLongPressMenu = onRecall != null || onRegenerate != null || onEditMessage != null
+
+    // 长按语音条位置的状态文字：失败 → 重新合成；排队中 → 停止排队；正在合成 → 不响应
+    fun voiceStatusLongClick(status: VoiceSynthStatus): (() -> Unit)? = when (status) {
+        VoiceSynthStatus.FAILED -> onRetryVoice?.let { callback -> { callback(message) } }
+        VoiceSynthStatus.WAITING -> onCancelQueuedVoice?.let { callback -> { callback(message) } }
+        VoiceSynthStatus.SYNTHESIZING -> null
+    }
 
     val isEmptyContent = message.content.isBlank() && message.type != MessageType.IMAGE &&
             !(message.content.startsWith("[") && message.content.endsWith("]"))
@@ -363,11 +370,18 @@ fun ChatBubble(
                 val voicePath = message.linkString.ifBlank {
                     java.io.File(ctx.cacheDir, "voice_${message.id}.m4a").absolutePath
                 }
-                if (synthStatus != null) {
+                // 语音文件不在了（被清理）：按失败处理，显示"对方还在思考"，长按可重新合成
+                val voiceFileExists by produceState(true, voicePath) {
+                    value = withContext(Dispatchers.IO) { java.io.File(voicePath).exists() }
+                }
+                val voiceStatus = synthStatus
+                    ?: if (!isUser && !voiceFileExists) VoiceSynthStatus.FAILED else null
+                if (voiceStatus != null) {
                     VoiceStatusBubble(
-                        statusText = voiceStatusText(synthStatus),
+                        statusText = voiceStatusText(voiceStatus),
                         isUser = isUser,
-                        text = voiceText
+                        text = voiceText,
+                        onStatusLongClick = voiceStatusLongClick(voiceStatus)
                     )
                 } else {
                     VoiceMessageBubble(
@@ -375,16 +389,16 @@ fun ChatBubble(
                         duration = voiceDuration,
                         isUser = isUser,
                         text = voiceText,
-                        onResynthesize = onResynthesizeVoice?.let { callback -> { callback(message) } },
                         onLongClick = if (hasLongPressMenu) ({ showMenu = true }) else null
                     )
                 }
             } else if (!isUser && synthStatus != null) {
-                // 刚生成的回复还是纯文字，语音在合成（或合成失败）：语音条位置显示状态
+                // 回复还是纯文字，语音在排队/合成/失败：语音条位置显示状态
                 VoiceStatusBubble(
                     statusText = voiceStatusText(synthStatus),
                     isUser = false,
-                    text = displayContent
+                    text = displayContent,
+                    onStatusLongClick = voiceStatusLongClick(synthStatus)
                 )
             } else if (message.type == MessageType.IMAGE) {
                 val imageFile = java.io.File(message.linkString.ifBlank { message.content })
@@ -483,7 +497,7 @@ fun ChatBubble(
             modifier = Modifier.background(MaterialTheme.colorScheme.surface),
             offset = DpOffset(x = 0.dp, y = 0.dp)
         ) {
-            if (!isUser && onEditMessage != null && canEditMessage) {
+            if (!isUser && onEditMessage != null && canEditMessage && !voiceBusy) {
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -503,46 +517,6 @@ fun ChatBubble(
                     },
                     leadingIcon = {
                         Icon(Icons.Outlined.Edit, "编辑",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp))
-                    }
-                )
-            }
-            if (!isUser && isVoiceMessage && onRereadVoice != null) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = "换个声音重读",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        onRereadVoice(message)
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.RecordVoiceOver, "换个声音重读",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp))
-                    }
-                )
-            }
-            if (!isUser && isVoiceMessage && onSetDefaultVoice != null) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = "设为该角色默认音色",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        onSetDefaultVoice(message)
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.StarOutline, "设为默认音色",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp))
                     }
@@ -758,6 +732,7 @@ internal fun rememberHorizontalSwipeGuard(): NestedScrollConnection {
 
 /** 语音条位置的状态文字。 */
 private fun voiceStatusText(status: VoiceSynthStatus): String = when (status) {
+    VoiceSynthStatus.WAITING -> "准备说……"
     VoiceSynthStatus.SYNTHESIZING -> "正在说话……"
     VoiceSynthStatus.FAILED -> "对方还在思考"
 }
