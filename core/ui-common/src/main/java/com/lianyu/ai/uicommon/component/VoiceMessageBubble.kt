@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,7 +42,6 @@ import com.lianyu.ai.common.VoiceWaveform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * 语音气泡。
@@ -52,7 +50,6 @@ import java.io.File
  * - 波形来自合成时保存的真实振幅（[VoiceWaveform]），播放时按进度逐条点亮；
  *   没有数据（如云端 mp3）时用按路径固定的伪波形兜底。
  * - 不再有常驻动画：只有正在播放的那一个气泡每 80ms 刷新一次进度。
- * - 音频文件丢失（被清理）时显示"点击重新合成"，点击触发 [onResynthesize]。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -62,7 +59,6 @@ fun VoiceMessageBubble(
     isUser: Boolean,
     text: String? = null,
     onPlayComplete: (() -> Unit)? = null,
-    onResynthesize: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -75,10 +71,7 @@ fun VoiceMessageBubble(
     val isCurrent = currentPath == audioPath
     val isPlaying = isCurrent && globalPlaying
 
-    // 文件是否还在 / 波形数据：都在后台线程读，默认"在"以免首帧闪一下
-    val fileExists by produceState(true, audioPath) {
-        value = withContext(Dispatchers.IO) { File(audioPath).exists() }
-    }
+    // 波形数据在后台线程读
     val waveform by produceState<ByteArray?>(null, audioPath) {
         value = withContext(Dispatchers.IO) { VoiceWaveform.load(audioPath) }
     }
@@ -99,19 +92,11 @@ fun VoiceMessageBubble(
     val progress = if (isCurrent) (positionMs.toFloat() / totalMs).coerceIn(0f, 1f) else 1f
     val barCount = (12 + duration * 3).coerceIn(16, 34)
 
-    fun handleTap() {
-        if (!fileExists) {
-            onResynthesize?.invoke()
-            return
-        }
-        VoicePlayer.toggle(audioPath, onPlayComplete)
-    }
-
     Column(
         modifier = modifier
             .widthIn(max = 230.dp)
             .combinedClickable(
-                onClick = { handleTap() },
+                onClick = { VoicePlayer.toggle(audioPath, onPlayComplete) },
                 onLongClick = onLongClick
             )
             .background(bubbleColor, RoundedCornerShape(16.dp))
@@ -122,49 +107,30 @@ fun VoiceMessageBubble(
             horizontalArrangement = Arrangement.Start
         ) {
             Icon(
-                imageVector = when {
-                    !fileExists -> Icons.Filled.Refresh
-                    isPlaying -> Icons.Filled.Pause
-                    else -> Icons.Filled.PlayArrow
-                },
-                contentDescription = when {
-                    !fileExists -> "重新合成"
-                    isPlaying -> "暂停"
-                    else -> "播放"
-                },
+                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (isPlaying) "暂停" else "播放",
                 tint = iconColor,
                 modifier = Modifier.size(22.dp)
             )
 
             Spacer(modifier = Modifier.width(4.dp))
 
-            if (fileExists) {
-                VoiceBars(
-                    bars = waveform,
-                    seed = audioPath.hashCode(),
-                    barCount = barCount,
-                    progress = progress,
-                    playedColor = waveColor,
-                    idleColor = waveColor.copy(alpha = 0.3f)
-                )
-            } else {
-                Text(
-                    text = "语音已被清理，点击重新合成",
-                    fontSize = 12.sp,
-                    color = iconColor.copy(alpha = 0.8f),
-                    maxLines = 1
-                )
-            }
+            VoiceBars(
+                bars = waveform,
+                seed = audioPath.hashCode(),
+                barCount = barCount,
+                progress = progress,
+                playedColor = waveColor,
+                idleColor = waveColor.copy(alpha = 0.3f)
+            )
 
-            if (fileExists) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = formatDuration(if (isCurrent) (totalMs / 1000).coerceAtLeast(1) else duration),
-                    fontSize = 12.sp,
-                    color = iconColor.copy(alpha = 0.7f),
-                    maxLines = 1
-                )
-            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = formatDuration(if (isCurrent) (totalMs / 1000).coerceAtLeast(1) else duration),
+                fontSize = 12.sp,
+                color = iconColor.copy(alpha = 0.7f),
+                maxLines = 1
+            )
         }
 
         // 语音转文字内容：与语音条一并展示在同一气泡内
@@ -173,14 +139,19 @@ fun VoiceMessageBubble(
 }
 
 /**
- * 语音合成状态气泡：和语音气泡同样的外观，语音条位置显示一行状态文字
- * （如"正在说话……"），文字内容仍在下方。合成完成后由 [VoiceMessageBubble] 取代它。
+ * 语音状态气泡：和语音气泡同样的外观，语音条位置显示一行状态文字
+ * （"准备说……" / "正在说话……" / "对方还在思考"），文字内容仍在下方。合成完成后由 [VoiceMessageBubble] 取代它。
+ *
+ * [onStatusLongClick] 只作用在状态文字那一行（长按触发重新合成 / 停止排队）；
+ * 为 null 时这一行没有任何响应；长按下面的文字部分始终是消息本身的菜单。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VoiceStatusBubble(
     statusText: String,
     isUser: Boolean,
     text: String? = null,
+    onStatusLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val bubbleColor = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
@@ -194,7 +165,16 @@ fun VoiceStatusBubble(
     ) {
         // 高度和语音条一行保持一致，状态切换为语音条时气泡不会跳动
         Box(
-            modifier = Modifier.height(24.dp).padding(start = 4.dp),
+            modifier = Modifier
+                .height(24.dp)
+                .then(
+                    if (onStatusLongClick != null) {
+                        Modifier.combinedClickable(onClick = {}, onLongClick = onStatusLongClick)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(start = 4.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Text(
