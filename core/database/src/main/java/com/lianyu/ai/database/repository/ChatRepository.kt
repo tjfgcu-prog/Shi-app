@@ -78,10 +78,6 @@ class ChatRepository(private val chatMessageDao: ChatMessageDao) {
     }
 
     /**
-     * 把一条已发送的文字消息原地升级为语音消息（TTS 异步合成完成后调用）。
-     * content 同样需要加密存储（与 ChatMessageCrypto.encrypt 保持一致）。
-     */
-    /**
      * 原地修改一条消息的文字（用户编辑 AI 消息时用）。
      * content 加密存储；searchContent 保持明文以支持 LIKE 查询（与 encryptForStorage 一致）。
      */
@@ -89,12 +85,30 @@ class ChatRepository(private val chatMessageDao: ChatMessageDao) {
         chatMessageDao.updateMessageContent(messageId, ChatMessageCrypto.encrypt(content), content)
     }
 
-    suspend fun updateMessageAsVoice(messageId: Long, displayContent: String, linkString: String) {
+    /**
+     * 把一条已发送的文字消息原地升级为语音消息（TTS 异步合成完成后调用）。
+     * content 同样需要加密存储（与 ChatMessageCrypto.encrypt 保持一致）。
+     * @return 是否真的更新到了这条消息（消息已被删除时为 false）
+     */
+    suspend fun updateMessageAsVoice(messageId: Long, displayContent: String, linkString: String): Boolean =
         chatMessageDao.updateMessageAsVoice(
             messageId,
             ChatMessageCrypto.encrypt(displayContent),
             com.lianyu.ai.database.model.MessageType.VOICE,
             linkString
+        ) > 0
+
+    /**
+     * 把一条语音消息原地改回普通文字消息（编辑或重新合成时丢掉旧语音）。
+     * content 加密存储；searchContent 保持明文以支持 LIKE 查询。
+     */
+    suspend fun replaceMessageWithText(messageId: Long, content: String) {
+        chatMessageDao.updateMessageAsText(
+            messageId,
+            ChatMessageCrypto.encrypt(content),
+            content,
+            com.lianyu.ai.database.model.MessageType.TEXT,
+            ""
         )
     }
 }
