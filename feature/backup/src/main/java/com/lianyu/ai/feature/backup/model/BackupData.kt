@@ -20,7 +20,7 @@ import kotlinx.serialization.Serializable
 
  * @param tokenUsages Token 使用统计
  * @param selfProfile 我的信息（null 表示备份里没有，导入时不改动）
- * @param companionExtras 各角色的专属设定、剧情模式开关、剧情摘要（null 同上）
+ * @param companionExtras 各角色的专属设定、摘要模式开关、摘要（null 同上）
  */
 @Serializable
 data class BackupData(
@@ -107,7 +107,7 @@ data class TokenUsageSnapshot(
     val deviceId: String = ""
 )
 
-/** 单个角色的新增数据：专属设定、剧情模式开关、剧情摘要。 */
+/** 单个角色的新增数据：专属设定、摘要模式开关、摘要。 */
 @Serializable
 data class CompanionExtraSnapshot(
     val companionId: Long,
