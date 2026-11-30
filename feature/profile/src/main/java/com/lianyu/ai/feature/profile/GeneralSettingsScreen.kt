@@ -11,20 +11,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 
-import androidx.compose.foundation.layout.statusBars
 
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.BugReport
@@ -46,17 +42,12 @@ import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.Token
 
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 
 import androidx.compose.runtime.MutableState
@@ -77,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.FrameRateManager
 import com.lianyu.ai.uicommon.component.ChatBackgroundPickerDialog
+import com.lianyu.ai.uicommon.component.SettingsTopBar
 import com.lianyu.ai.uicommon.component.getChatBackgroundKey
 import com.lianyu.ai.uicommon.component.setChatBackgroundKey
 
@@ -91,7 +83,6 @@ import kotlinx.coroutines.launch
  *   3. 实时日志    — 应用所有日志集中在这里
  *   4. 外观与数据  — 主题模式、聊天背景、帧率、思考设置、Token 统计、数据备份
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GeneralSettingsScreen(
     onNavigateBack: () -> Unit,
@@ -126,19 +117,9 @@ fun GeneralSettingsScreen(
     
 
     Scaffold(
-        modifier = Modifier.fillMaxSize().background(colorScheme.background).windowInsetsPadding(WindowInsets.statusBars),
+        modifier = Modifier.fillMaxSize().background(colorScheme.background),
         containerColor = colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.general_settings), fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), tint = colorScheme.onSurface)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colorScheme.background)
-            )
-        }
+        topBar = { SettingsTopBar(title = stringResource(R.string.general_settings), onNavigateBack = onNavigateBack) }
     ) { padding ->
         Column(
             modifier = Modifier
