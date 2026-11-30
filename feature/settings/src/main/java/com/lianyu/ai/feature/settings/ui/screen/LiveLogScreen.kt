@@ -15,29 +15,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,10 +44,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lianyu.ai.common.AppLog
+import com.lianyu.ai.uicommon.component.SettingsTopBar
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -125,16 +116,12 @@ fun LiveLogScreen(onNavigateBack: () -> Unit) {
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize().background(colorScheme.background).windowInsetsPadding(WindowInsets.statusBars),
+        modifier = Modifier.fillMaxSize().background(colorScheme.background),
         containerColor = colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("实时日志", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = colorScheme.onSurface)
-                    }
-                },
+            SettingsTopBar(
+                title = "实时日志",
+                onNavigateBack = onNavigateBack,
                 actions = {
                     TextButton(onClick = {
                         if (filtered.isEmpty()) {
@@ -152,8 +139,7 @@ fun LiveLogScreen(onNavigateBack: () -> Unit) {
                         }
                     }) { Text("导出") }
                     TextButton(onClick = { AppLog.clear() }) { Text("清空") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colorScheme.background)
+                }
             )
         }
     ) { padding ->
