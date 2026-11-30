@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 
@@ -25,10 +24,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 
@@ -36,8 +33,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.YandereModeManager
 import com.lianyu.ai.feature.settings.R
+import com.lianyu.ai.uicommon.component.SettingsTopBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -71,7 +67,6 @@ import java.util.concurrent.TimeUnit
 /**
  * 病娇模式设置页。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YandereModeScreen(
     onNavigateBack: () -> Unit,
@@ -104,26 +99,7 @@ fun YandereModeScreen(
 
     Scaffold(
         containerColor = colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        stringResource(R.string.yandere_mode),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                            tint = colorScheme.onSurface
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colorScheme.background)
-            )
-        }
+        topBar = { SettingsTopBar(title = stringResource(R.string.yandere_mode), onNavigateBack = onNavigateBack) }
     ) { padding ->
         Column(
             modifier = Modifier
