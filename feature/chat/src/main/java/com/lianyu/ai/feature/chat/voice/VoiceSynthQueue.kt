@@ -1,9 +1,8 @@
 package com.lianyu.ai.feature.chat.voice
 
-import com.lianyu.ai.common.SecureLog
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.VoiceMessageCodec
 import com.lianyu.ai.database.repository.ChatRepository
-import com.lianyu.ai.feature.chat.ui.viewmodel.ChatDebugLog
 import com.lianyu.ai.network.tts.CrispAsrTtsProvider
 import com.lianyu.ai.network.tts.SherpaLocalTtsProvider
 import com.lianyu.ai.network.tts.VoiceAudioStore
@@ -38,7 +37,13 @@ object VoiceSynthQueue {
         /** 消息已被删除/清空：这条的结果和状态都不再需要 */
         @Volatile
         var discarded = false
+
+        /** 兜底超时放弃的原因（引擎自己返回失败时为 null），只用于写日志 */
+        var failure: String? = null
     }
+
+    /** 诊断日志：正式包也会记录，所以只写消息编号、状态、耗时，不写聊天内容。 */
+    private fun log(msg: String) = AppLog.diag("VoiceQueue", "语音队列 · $msg")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
@@ -56,7 +61,10 @@ object VoiceSynthQueue {
     ) {
         synchronized(lock) {
             // 同一条消息已经在队伍里（连点长按之类）：不重复排
-            if (current?.messageId == messageId || pending.any { it.messageId == messageId }) return
+            if (current?.messageId == messageId || pending.any { it.messageId == messageId }) {
+                log("重复入队，已忽略 id=$messageId")
+                return
+            }
             pending.addLast(Task(messageId, companionId, text, controller, repository))
             val idle = !workerRunning
             VoiceSynthState.set(
@@ -78,24 +86,38 @@ object VoiceSynthQueue {
             if (index < 0) null else pending.removeAt(index)
         } ?: return
         VoiceSynthState.set(task.messageId, task.companionId, VoiceSynthStatus.FAILED)
+        log("停止排队 id=${task.messageId}，已改成「对方还在思考」")
     }
 
     /** 这条消息被删除了：从队伍里拿掉，正在合成的那条做完后结果作废，并清掉它的状态。 */
     fun discard(messageId: Long) {
-        synchronized(lock) {
-            pending.removeAll { it.messageId == messageId }
-            current?.takeIf { it.messageId == messageId }?.discarded = true
+        val hadState = VoiceSynthState.statusOf(messageId) != null
+        val (wasQueued, wasRunning) = synchronized(lock) {
+            val queued = pending.removeAll { it.messageId == messageId }
+            val running = current?.takeIf { it.messageId == messageId }
+            running?.discarded = true
+            queued to (running != null)
         }
         VoiceSynthState.clear(messageId)
+        if (hadState || wasQueued || wasRunning) {
+            log("消息已删除，语音任务丢弃 id=$messageId（排队中=$wasQueued，正在合成=$wasRunning）")
+        }
     }
 
     /** 这个角色的聊天记录被清空了：把它的消息全部从队伍里拿掉并清掉状态。 */
     fun discardCompanion(companionId: Long) {
-        synchronized(lock) {
+        val (removedCount, wasRunning) = synchronized(lock) {
+            val before = pending.size
             pending.removeAll { it.companionId == companionId }
-            current?.takeIf { it.companionId == companionId }?.discarded = true
+            val removed = before - pending.size
+            val running = current?.takeIf { it.companionId == companionId }
+            running?.discarded = true
+            removed to (running != null)
         }
-        VoiceSynthState.clearCompanion(companionId)
+        val clearedCount = VoiceSynthState.clearCompanion(companionId)
+        if (removedCount > 0 || wasRunning || clearedCount > 0) {
+            log("清空聊天记录，丢弃该角色的语音任务 角色=$companionId（排队=${removedCount}条，正在合成=$wasRunning，清掉状态=${clearedCount}条）")
+        }
     }
 
     private suspend fun runWorker() {
@@ -118,6 +140,7 @@ object VoiceSynthQueue {
     private suspend fun process(task: Task) {
         if (task.discarded) {
             VoiceSynthState.clear(task.messageId)
+            log("轮到时消息已被删除，跳过 id=${task.messageId}")
             return
         }
         val startedAt = System.currentTimeMillis()
@@ -126,19 +149,20 @@ object VoiceSynthQueue {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            SecureLog.w("VoiceSynthQueue", "synthesis crashed for id=${task.messageId}: ${e.message}")
+            task.failure = "合成过程出现异常：${e.message}"
             null
         }
 
         if (task.discarded) {
             result?.let { VoiceAudioStore.delete(it.first) }
             VoiceSynthState.clear(task.messageId) // 消息已经没了，别留下状态
+            log("合成期间消息已被删除，结果作废 id=${task.messageId}")
             return
         }
         if (result == null) {
             VoiceSynthState.set(task.messageId, task.companionId, VoiceSynthStatus.FAILED)
-            SecureLog.w("VoiceSynthQueue", "voice synthesis failed (id=${task.messageId})")
-            ChatDebugLog.log("[TTS] 语音合成失败/超时 id=${task.messageId}, 原因=${CrispAsrTtsProvider.lastError ?: SherpaLocalTtsProvider.lastError}")
+            val reason = task.failure ?: CrispAsrTtsProvider.lastError ?: SherpaLocalTtsProvider.lastError ?: "引擎返回失败"
+            log("合成失败 id=${task.messageId}，已改成「对方还在思考」，原因=$reason")
             return
         }
 
@@ -148,16 +172,17 @@ object VoiceSynthQueue {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            SecureLog.w("VoiceSynthQueue", "attach voice failed for id=${task.messageId}: ${e.message}")
             VoiceAudioStore.delete(path)
             VoiceSynthState.set(task.messageId, task.companionId, VoiceSynthStatus.FAILED)
+            log("合成好了但写入消息失败 id=${task.messageId}，已改成「对方还在思考」，原因=${e.message}")
             return
         }
         if (attached) {
-            ChatDebugLog.log("[TTS] 语音合成成功 id=${task.messageId}, 耗时=${System.currentTimeMillis() - startedAt}ms, 语音${duration}秒")
+            log("合成成功 id=${task.messageId}，耗时=${System.currentTimeMillis() - startedAt}ms，语音${duration}秒")
         } else {
             // 合成期间消息已经没了：结果作废
             VoiceAudioStore.delete(path)
+            log("合成好了但消息已不存在，结果作废 id=${task.messageId}")
         }
         VoiceSynthState.clear(task.messageId)
     }
@@ -185,7 +210,11 @@ object VoiceSynthQueue {
                 }
             })
             if (abandoned.get()) {
-                r?.let { VoiceAudioStore.delete(it.first) }
+                // 这条早已超时放弃：引擎晚到的结果作废
+                r?.let {
+                    VoiceAudioStore.delete(it.first)
+                    log("超时放弃后引擎才返回，晚到的结果已作废 id=${task.messageId}")
+                }
                 null
             } else {
                 r
@@ -197,6 +226,7 @@ object VoiceSynthQueue {
         // 第一段：等引擎空出来（前一条超时遗留的合成可能还占着）
         if (withTimeoutOrNull(timeoutMs) { started.await() } == null) {
             abandoned.set(true)
+            task.failure = "等引擎超过 ${timeoutMs / 1000} 秒（引擎被上一条超时遗留的合成占着），放弃"
             return null
         }
         // 第二段：真正合成
@@ -206,6 +236,8 @@ object VoiceSynthQueue {
 
         abandoned.set(true)
         // 刚好在设置标记前一刻完成的：结果仍然有效
-        return if (job.isCompleted) job.await() else null
+        if (job.isCompleted) return job.await()
+        task.failure = "合成超过 ${timeoutMs / 1000} 秒，放弃这一条（引擎晚到的结果将作废）"
+        return null
     }
 }

@@ -2,6 +2,7 @@ package com.lianyu.ai.feature.chat.voice
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.lianyu.ai.common.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,7 @@ object VoiceSynthState {
         val p = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val loaded = HashMap<Long, VoiceSynthStatus>()
         val editor = p.edit()
+        var interrupted = 0
         for ((key, value) in p.all) {
             val id = key.toLongOrNull()
             val parts = (value as? String)?.split(':')
@@ -59,11 +61,17 @@ object VoiceSynthState {
             // 上个进程没做完的（排队中、合成中）：进程已经没了，一律算失败
             loaded[id] = VoiceSynthStatus.FAILED
             companionOf[id] = companionId
-            if (status != VoiceSynthStatus.FAILED) editor.putString(key, encode(VoiceSynthStatus.FAILED, companionId))
+            if (status != VoiceSynthStatus.FAILED) {
+                interrupted++
+                editor.putString(key, encode(VoiceSynthStatus.FAILED, companionId))
+            }
         }
         editor.apply()
         prefs = p
         _states.value = loaded
+        if (interrupted > 0) {
+            AppLog.diag("VoiceQueue", "语音队列 · 启动时有 $interrupted 条语音没做完（上次 App 被中断），已改成「对方还在思考」")
+        }
     }
 
     fun statusOf(messageId: Long): VoiceSynthStatus? = _states.value[messageId]
@@ -82,11 +90,11 @@ object VoiceSynthState {
         prefs?.edit()?.remove(messageId.toString())?.apply()
     }
 
-    /** 清掉某个角色所有消息的语音状态（清空聊天记录时用）。 */
+    /** 清掉某个角色所有消息的语音状态（清空聊天记录时用），返回清掉了几条。 */
     @Synchronized
-    fun clearCompanion(companionId: Long) {
+    fun clearCompanion(companionId: Long): Int {
         val ids = companionOf.filterValues { it == companionId }.keys
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) return 0
         val editor = prefs?.edit()
         for (id in ids) {
             companionOf.remove(id)
@@ -94,6 +102,7 @@ object VoiceSynthState {
         }
         editor?.apply()
         _states.update { it - ids }
+        return ids.size
     }
 
     private fun encode(status: VoiceSynthStatus, companionId: Long) = "${status.name}:$companionId"

@@ -16,7 +16,7 @@ import java.io.File
 /**
  * 聊天页语音回复控制器。
  * 唯一职责：把一段文本合成语音文件，返回 (文件路径, 时长秒)，
- * 由 AiResponseFinalizer 写成 ChatMessage(type=VOICE)，复用 VoiceMessageBubble 渲染。
+ * 由 [VoiceSynthQueue] 排队调用，成功后写成 ChatMessage(type=VOICE)，复用 VoiceMessageBubble 渲染。
  */
 class ChatTtsController(
     private val context: Context,
