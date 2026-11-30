@@ -343,6 +343,7 @@ externalNativeBuild {
 | `ShimmerEffect.kt` | Composable | Shimmer 骨架屏效果 |
 | `ChatBackground.kt` | Composable | 聊天背景选择与管理 |
 | `ChatBackgroundCache.kt` | 缓存 | 聊天背景图片缓存 |
+| `SettingsTopBar.kt` | Composable | 设置类页面统一的固定顶部栏（返回键 + 居中标题 + 可选右侧按钮），用于 Scaffold 的 topBar |
 | `WeChatChatInputBar.kt` | Composable | 微信风格输入栏组件 |
 | `UpdateDialog.kt` | Composable | 应用更新弹窗 |
 
@@ -906,6 +907,7 @@ core/ui-common/src/main/java/com/lianyu/ai/uicommon/
     ├── ShimmerEffect.kt
     ├── ChatBackground.kt
     ├── ChatBackgroundCache.kt
+    ├── SettingsTopBar.kt
     ├── WeChatChatInputBar.kt
     └── UpdateDialog.kt
 ```
