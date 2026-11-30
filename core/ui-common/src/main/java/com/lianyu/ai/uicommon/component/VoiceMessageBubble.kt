@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -142,7 +144,7 @@ fun VoiceMessageBubble(
  * 语音状态气泡：和语音气泡同样的外观，语音条位置显示一行状态文字
  * （"准备说……" / "正在说话……" / "对方还在思考"），文字内容仍在下方。合成完成后由 [VoiceMessageBubble] 取代它。
  *
- * [onStatusLongClick] 只作用在状态文字那一行（长按触发重新合成 / 停止排队）；
+ * [onStatusLongClick] 作用在状态文字那一整行（和气泡一样宽，长按触发重新合成 / 停止排队）；
  * 为 null 时这一行没有任何响应；长按下面的文字部分始终是消息本身的菜单。
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -160,12 +162,15 @@ fun VoiceStatusBubble(
     Column(
         modifier = modifier
             .widthIn(max = 230.dp)
+            // 气泡宽度取最宽的那个子项，这样状态行才能铺满整个气泡宽度
+            .width(IntrinsicSize.Max)
             .background(bubbleColor, RoundedCornerShape(16.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         // 高度和语音条一行保持一致，状态切换为语音条时气泡不会跳动
         Box(
             modifier = Modifier
+                .fillMaxWidth()
                 .height(24.dp)
                 .then(
                     if (onStatusLongClick != null) {
