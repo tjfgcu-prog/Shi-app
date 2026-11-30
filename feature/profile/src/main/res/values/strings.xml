@@ -42,7 +42,6 @@
     <string name="data_backup">数据备份</string>
     <string name="data_backup_desc">导出或导入聊天数据</string>
 
-    <string name="back">返回上一步</string>
 
     <string name="banner_edit_title">调整封面</string>
     <string name="banner_edit_hint">单指拖动移动，双指捏合缩放</string>
