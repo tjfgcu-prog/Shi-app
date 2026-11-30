@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 
+import com.lianyu.ai.uicommon.component.SettingsTopBar
 import kotlinx.coroutines.launch
 
 /**
@@ -38,7 +38,6 @@ import kotlinx.coroutines.launch
  * 导出流程：点击导出 → 密码弹窗 → export(password) → 收集加密数据 → SAF 保存文件
  * 导入流程：点击导入 → SAF 选择文件 → 密码弹窗 → import(uri, password)
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackupScreen(onNavigateBack: () -> Unit) {
     val context = LocalContext.current
@@ -149,17 +148,7 @@ fun BackupScreen(onNavigateBack: () -> Unit) {
     Scaffold(
         modifier = Modifier.fillMaxSize().background(colorScheme.background),
         containerColor = colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.backup_title), fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.backup_back), tint = colorScheme.onSurface)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colorScheme.background)
-            )
-        },
+        topBar = { SettingsTopBar(title = stringResource(R.string.backup_title), onNavigateBack = onNavigateBack) },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
