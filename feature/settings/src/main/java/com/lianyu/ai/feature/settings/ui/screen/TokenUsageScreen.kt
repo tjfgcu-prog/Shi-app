@@ -14,16 +14,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 
-import androidx.compose.foundation.layout.windowInsetsPadding
 
 
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +48,7 @@ import com.lianyu.ai.database.repository.CompanionRepository
 import com.lianyu.ai.database.model.TokenUsage
 import com.lianyu.ai.database.model.CompanionEntity
 import com.lianyu.ai.database.dao.TokenUsageDao
+import com.lianyu.ai.uicommon.component.SettingsTopBar
 import com.lianyu.ai.uicommon.theme.PetalPrimary
 import com.lianyu.ai.uicommon.theme.PetalPrimaryContainer
 import com.lianyu.ai.uicommon.theme.PetalOnPrimaryContainer
@@ -111,7 +109,26 @@ fun TokenUsageScreen(
     val cardBg = colorScheme.surfaceVariant
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            SettingsTopBar(
+                title = "Token 使用统计",
+                onNavigateBack = onNavigateBack,
+                actions = {
+                    IconButton(
+                        onClick = { loadData() },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "刷新",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            )
+        }
     ) { paddingValues ->
         Column(
             modifier = Modifier
@@ -120,41 +137,6 @@ fun TokenUsageScreen(
                 .padding(top = paddingValues.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onNavigateBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        tint = PetalPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                Text(
-                    text = "Token 使用统计",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = textPrimaryColor
-                )
-                IconButton(onClick = { loadData() }) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = "刷新",
-                        tint = PetalPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-
             if (isLoading) {
                 Box(
                     modifier = Modifier
