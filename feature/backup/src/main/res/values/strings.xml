@@ -1,6 +1,5 @@
 <resources>
     <string name="backup_title">数据备份</string>
-    <string name="backup_back">返回</string>
     <string name="backup_export_title">导出数据备份</string>
     <string name="backup_export_desc">将所有对话数据导出为加密备份文件，可保存至本地或传输到其他设备</string>
     <string name="backup_export_btn">导出</string>
