@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.lianyu.ai.common.UserSelfProfile
+import com.lianyu.ai.uicommon.component.SettingsTopBar
 
 /** 总设置顶部的"自己设定"卡片：我的信息入口。 */
 @Composable
@@ -162,7 +161,6 @@ fun CompanionSelfProfileScreen(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SelfProfileEditor(
     title: String,
@@ -182,16 +180,12 @@ private fun SelfProfileEditor(
     var note by remember { mutableStateOf(initial.note) }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize().background(colorScheme.background).windowInsetsPadding(WindowInsets.statusBars),
+        modifier = Modifier.fillMaxSize().background(colorScheme.background),
         containerColor = colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = colorScheme.onSurface)
-                    }
-                },
+            SettingsTopBar(
+                title = title,
+                onNavigateBack = onNavigateBack,
                 actions = {
                     TextButton(onClick = {
                         onSave(
@@ -206,8 +200,7 @@ private fun SelfProfileEditor(
                         )
                         onNavigateBack()
                     }) { Text("保存") }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = colorScheme.background)
+                }
             )
         }
     ) { padding ->
