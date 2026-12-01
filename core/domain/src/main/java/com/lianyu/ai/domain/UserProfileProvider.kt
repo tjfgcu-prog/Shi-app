@@ -17,6 +17,4 @@ interface UserProfileProvider {
      * @return 取消订阅的函数，调用后不再收到回调
      */
     fun observeAvatar(onChange: (String?) -> Unit): () -> Unit
-
-    fun isLoggedIn(): Boolean
 }

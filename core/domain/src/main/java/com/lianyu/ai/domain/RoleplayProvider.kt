@@ -26,4 +26,10 @@ interface RoleplayProvider {
      * @return 未开启角色扮演模式时返回 null（调用方沿用原来的提示词）
      */
     fun getPrompt(companionId: Long, name: String, recentText: String): RoleplayPrompt?
+
+    /** 世界书全部条目的 JSON 文本（备份导出用）。 */
+    fun exportWorldBookJson(): String
+
+    /** 用 JSON 文本替换世界书全部条目（备份导入用）；格式不对返回 false，原有条目不动。 */
+    fun replaceWorldBookJson(json: String): Boolean
 }

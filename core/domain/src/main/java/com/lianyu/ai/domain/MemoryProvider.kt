@@ -62,6 +62,18 @@ interface MemoryProvider {
     /** 写入某角色的剧情摘要（备份导入用）。 */
     suspend fun setStorySummary(companionId: Long, summary: String)
 
+    /**
+     * 导出某个角色（传 [companionId]）或群聊（传 [groupId]）的全部记忆条目，
+     * 序列化成 JSON 文本，不含向量；没有记忆时返回空串（备份导出用）。
+     */
+    suspend fun exportMemories(companionId: Long?, groupId: Long?): String
+
+    /**
+     * 用 [json]（[exportMemories] 的输出）替换某个角色或群聊的全部记忆条目，向量在此重新计算。
+     * 格式不对时不改动现有记忆（备份导入用）。
+     */
+    suspend fun importMemories(companionId: Long?, groupId: Long?, json: String)
+
     /** 删除某个角色的全部记忆（含剧情摘要） */
     suspend fun deleteCompanionMemories(companionId: Long)
 
