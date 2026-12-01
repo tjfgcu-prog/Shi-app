@@ -26,22 +26,7 @@ interface AnthropicApi {
 data class Message(
     val role: String,
     val content: String? = null,
-    val reasoning_content: String? = null,
-    val tool_calls: List<ToolCallRaw>? = null,
-    val tool_call_id: String? = null
-)
-
-@Serializable
-data class ToolCallRaw(
-    val id: String,
-    val type: String = "function",
-    val function: ToolCallFunction
-)
-
-@Serializable
-data class ToolCallFunction(
-    val name: String,
-    val arguments: String
+    val reasoning_content: String? = null
 )
 
 
@@ -56,7 +41,6 @@ data class ChatCompletionResponse(
 @Serializable
 data class Choice(
     val message: Message? = null,
-    val delta: Message? = null,
     val finish_reason: String? = null
 )
 

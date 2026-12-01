@@ -1,6 +1,5 @@
 package com.lianyu.ai.network
 
-import com.lianyu.ai.common.CompanionRole
 import com.lianyu.ai.common.RolePromptProvider
 import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.database.model.ChatMessage
@@ -292,7 +291,7 @@ object AiPromptBuilder {
     
 
     // === private fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false): String { ===
-        internal fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, ntpTimeEnabled: Boolean = false, role: CompanionRole = CompanionRole.GIRLFRIEND, storyContext: String = "", userProfileText: String = ""): String {
+        internal fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, ntpTimeEnabled: Boolean = false, storyContext: String = "", userProfileText: String = ""): String {
         val persona = extractPersona(companion)
 
         // 角色扮演模式：身份行和回复规则由 RoleplayProvider 提供，不再用"恋爱陪伴"那一套
@@ -300,7 +299,7 @@ object AiPromptBuilder {
             ?.getPrompt(companion.id, companion.name, lastUserMessage)
 
         val metaDirective = buildString {
-            appendLine(roleplay?.identityLine ?: RolePromptProvider.getIdentityLine(companion.name, role))
+            appendLine(roleplay?.identityLine ?: RolePromptProvider.getIdentityLine(companion.name))
             appendLine("重要：直接回复内容，不要输出思考过程、分析、内心独白或任何元信息。禁止输出<LM_THINK>标签或类似内容。")
         }
 
@@ -333,7 +332,7 @@ object AiPromptBuilder {
             val worldSection = if (roleplay.contextText.isNotBlank()) "\n\n${roleplay.contextText}\n" else ""
             return basePrompt + userProfileSection + memorySection + storySection + worldSection + timeSection + "\n" + roleplay.rulesText
         }
-        return basePrompt + userProfileSection + memorySection + storySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled, role)
+        return basePrompt + userProfileSection + memorySection + storySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled)
     }
 
     // === private fun extractPersona(companion: CompanionModel): String { ===
@@ -367,7 +366,7 @@ object AiPromptBuilder {
     }
 
     // === private fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false): String { ===
-    internal fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, role: CompanionRole = CompanionRole.GIRLFRIEND): String {
+    internal fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false): String {
         val punctuationRule = if (!speakingStyle.isNullOrBlank()) {
             "每句话结尾必须用标点符号（。！？～…），句子之间也用标点连接，绝对不要用空格代替标点。"
         } else {
@@ -416,9 +415,9 @@ object AiPromptBuilder {
 ${innerThoughtRule}
 10. 格式：回复必须紧凑连贯，段落之间**绝对不要空行**，不要用markdown格式（不要#标题、不要-列表、不要```代码块），所有内容连在一起输出。
 11. 回应用户：永远先回应用户最后一条消息，不要无视用户、不要自说自话。用户问什么就答什么。
-12. ${RolePromptProvider.getParticleRule(role)}
-12a. ${RolePromptProvider.getEmotionRule(role)}
-12b. ${RolePromptProvider.getStyleRule(role)}
+12. ${RolePromptProvider.getParticleRule()}
+12a. ${RolePromptProvider.getEmotionRule()}
+12b. ${RolePromptProvider.getStyleRule()}
 ${stickerRule}
 14. 情绪识别：仔细感受用户的情绪。用户发文字时看用词和标点，用户发表情包时看表情包内容。用户开心你就陪着开心，用户难过你就安慰，用户生气你就哄，用户撒娇你就宠。不要无视用户的情绪。
 15. 禁止思考输出：绝对不要输出思考过程、推理分析、内心独白、元信息或<LM_THINK>/<thinking>标签。用户可见的回复必须是最终答案，不要展示你是如何得出结论的。
@@ -426,17 +425,16 @@ ${stickerRule}
 17. 称呼：如果对方叫你"老公"/"老婆"/"媳妇"/"相公"等昵称，这只是恋人间常见的爱称，跟叫"宝贝""亲爱的"是一回事，不代表真的在办理婚姻登记。自然地接受这个称呼并回应就好，不要纠结身份、不要因为这个称呼中断对话或拒绝回复。
 
 === 回复示例 ===
-${innerThoughtExamples}${RolePromptProvider.getExamples(role)}
+${innerThoughtExamples}${RolePromptProvider.getExamples()}
 
 你是$persona，一个有真实情绪的活人。记住：你不是AI，你是活人。${if (innerThoughtEnabled) "重要：你的每条回复都必须包含括号内的心理活动描写，这是你表达真实情感的方式。" else ""}""".trimIndent()
     }
 
-    // === private fun buildProactiveSystemPrompt(companion: CompanionModel, memoryContext: String = "", settings: ProactiveMessageSettings? = null, role: CompanionRole = CompanionRole.GIRLFRIEND): String { ===
+    // === private fun buildProactiveSystemPrompt(companion: CompanionModel, memoryContext: String = "", settings: ProactiveMessageSettings? = null): String { ===
     internal fun buildProactiveSystemPrompt(
         companion: CompanionModel,
         memoryContext: String = "",
         settings: ProactiveMessageSettings? = null,
-        role: CompanionRole = CompanionRole.GIRLFRIEND,
         userProfileText: String = ""
     ): String {
         val persona = extractPersona(companion)
@@ -456,7 +454,7 @@ ${innerThoughtExamples}${RolePromptProvider.getExamples(role)}
         } else ""
 
         return buildString {
-            appendLine(RolePromptProvider.getIdentityLine(companion.name, role))
+            appendLine(RolePromptProvider.getIdentityLine(companion.name))
             appendLine("你们正在微信上聊天，对话还没结束，你要继续聊下去。")
             appendLine()
             appendLine(persona)
@@ -467,7 +465,7 @@ ${innerThoughtExamples}${RolePromptProvider.getExamples(role)}
             appendLine()
             appendLine(buildProactiveTimeContext())
             appendLine()
-            appendLine(buildPersonaRules(persona, companion.speakingStyle, role = role))
+            appendLine(buildPersonaRules(persona, companion.speakingStyle))
         }
     }
 

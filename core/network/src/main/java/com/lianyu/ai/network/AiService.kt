@@ -2,15 +2,12 @@ package com.lianyu.ai.network
 
 import android.content.Context
 import com.lianyu.ai.common.AppSettingsStore
-import com.lianyu.ai.common.CompanionRole
-import com.lianyu.ai.common.DeviceIdProvider
 
 import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.common.StickerManager
 import com.lianyu.ai.common.TimeoutBudgets
 import com.lianyu.ai.common.YandereModeManager
 
-import com.lianyu.ai.common.RemoteKeyProvider
 import com.lianyu.ai.database.AppDatabase
 import com.lianyu.ai.database.model.ApiConfig
 import com.lianyu.ai.database.model.ApiProvider
@@ -22,7 +19,6 @@ import com.lianyu.ai.domain.AiCompanionInfo
 import com.lianyu.ai.domain.AiMessageType
 import com.lianyu.ai.domain.AiResponse
 import com.lianyu.ai.domain.AiServiceProvider
-import com.lianyu.ai.domain.AiTool
 import com.lianyu.ai.domain.ProactiveMessageSettings
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.database.repository.ApiConfigRepository
@@ -67,7 +63,6 @@ class AiService(context: Context) : AiServiceProvider {
 
     init {
         val database = AppDatabase.getDatabase(appContext)
-        val deviceId = DeviceIdProvider.getDeviceId(appContext)
         apiConfigRepository = ApiConfigRepository(database.apiConfigDao())
         companionRepository = ServiceRegistry.getOrThrow(CompanionRepository::class.java)
         
@@ -99,43 +94,6 @@ class AiService(context: Context) : AiServiceProvider {
         fun requiresFixedTemperature(model: String): Boolean {
             return model.contains("kimi-k2.6", ignoreCase = true) ||
                    model.contains("k2.6", ignoreCase = true)
-        }
-
-        // 模型家族关键词（用于 chat 过滤 + 家族均衡随机）
-        private val modelFamilyKeywords = listOf(
-            "deepseek", "qwen", "glm", "kimi", "moonshot",
-            "gpt", "claude", "gemini", "yi-", "ernie", "hunyuan", "doubao"
-        )
-        
-
-        /**
-         * 家族均衡随机：先随机选家族，再在家族内随机选模型，避免模型数量多的家族占比过高。
-         * 若 candidatePool 为空或只有 1 个模型，直接返回。
-         * 随机数直接从 /dev/urandom 读取，不依赖 PRNG seed。
-         */
-        private fun urandomInt(bound: Int): Int {
-            val buf = ByteArray(4)
-            java.io.FileInputStream("/dev/urandom").use { it.read(buf) }
-            val raw = ((buf[0].toInt() and 0xFF) shl 24) or
-                       ((buf[1].toInt() and 0xFF) shl 16) or
-                       ((buf[2].toInt() and 0xFF) shl 8) or
-                       (buf[3].toInt() and 0xFF)
-            return (raw and Int.MAX_VALUE) % bound
-        }
-
-        fun familyBalancedRandom(candidatePool: List<String>): String {
-            if (candidatePool.size <= 1) return candidatePool.first()
-            // 按首个匹配的家族关键词分组
-            val groups = LinkedHashMap<String, MutableList<String>>()
-            for (m in candidatePool) {
-                val family = modelFamilyKeywords.firstOrNull { m.contains(it, ignoreCase = true) } ?: "other"
-                groups.getOrPut(family) { mutableListOf() }.add(m)
-            }
-            // 先随机选家族，再在家族内随机
-            val families = groups.keys.toList()
-            val chosenFamily = families[urandomInt(families.size)]
-            val pool = groups[chosenFamily]!!
-            return pool[urandomInt(pool.size)]
         }
 
         private val okHttpClient: OkHttpClient by lazy {
@@ -221,7 +179,7 @@ class AiService(context: Context) : AiServiceProvider {
             client: OkHttpClient = getEffectiveClient(config)
         ): okhttp3.Response {
             // If user explicitly enabled skipCertVerify, go straight to unpinned
-            if (config.skipCertVerify && config.provider != ApiProvider.PARTNER) {
+            if (config.skipCertVerify) {
                 return unpinnedClient.newCall(request).execute()
             }
 
@@ -236,34 +194,15 @@ class AiService(context: Context) : AiServiceProvider {
 
         /**
          * Returns the appropriate OkHttpClient for the given API config.
-         * - Any provider with skipCertVerify (except PARTNER) → unpinnedClient (trusts all certs)
-         * - PARTNER provider → partnerHttpClient (custom relay, HTTP for now)
+         * - Any provider with skipCertVerify → unpinnedClient (trusts all certs)
          * - All others → okHttpClient (with cert pinning + TLS enforcement)
          */
         private fun getEffectiveClient(config: ApiConfig): OkHttpClient {
-            // PARTNER (custom relay relay) — uses dedicated client
-            if (config.provider == ApiProvider.PARTNER) {
-                return partnerHttpClient
-            }
             // Any user-configured provider (CUSTOM, DeepSeek, OpenAI, etc.) can skip cert verification
             if (config.skipCertVerify) {
                 return unpinnedClient
             }
             return okHttpClient
-        }
-
-        // Dedicated client for custom relay (PARTNER) — avoids creating a new
-        // OkHttpClient on every call (which leaks connection pools and dispatcher threads).
-        // Uses longer connect timeout since self-hosted servers may be slower to accept.
-        private val partnerHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .certificatePinner(CertificatePins.certificatePinner)
-                .connectionPool(okhttp3.ConnectionPool(3, 5, TimeUnit.MINUTES))
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
-                .writeTimeout(10, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build()
         }
 
         // [M9 FIX] 轻量请求专用客户端单例（Judge/Generation 等高频小请求）
@@ -381,17 +320,7 @@ class AiService(context: Context) : AiServiceProvider {
                 }
 
                 val sortedHistory = history.sortedBy { it.timestamp }
-                // C4: Differential privacy — sanitize PII from messages sent to 3rd-party APIs.
-                // custom relay (self-hosted) skips sanitization; user data stays on your server.
-                val sanitizedHistory = if (config.provider == ApiProvider.PARTNER) {
-                    sortedHistory
-                } else {
-                    sortedHistory.map { msg ->
-                        if (msg.isFromUser) msg.copy(content = com.lianyu.ai.common.safety.DifferentialPrivacyFilter.sanitize(msg.content))
-                        else msg
-                    }
-                }
-                val lastUserMessage = sanitizedHistory.lastOrNull { it.isFromUser }?.content ?: ""
+                val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
                 val contextLimit = appSettingsStore.getContextLimit()
                 val innerThoughtEnabled = companion?.id?.let { appSettingsStore.getInnerThoughtEnabled(it) } ?: false
                 val compressionMode = appSettingsStore.getContextCompressionMode()
@@ -406,16 +335,15 @@ class AiService(context: Context) : AiServiceProvider {
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val role = userRepository.selectedRole.value
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, ntpTimeEnabled = false, role = role, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, ntpTimeEnabled = false, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
-                val messages = buildMessages(sanitizedHistory, systemPrompt, lastUserMessage, contextLimit, compressionMode = compressionMode, memoryContext = memoryContext, keepRatio = keepRatio, minKeep = minKeep)
+                val messages = buildMessages(sortedHistory, systemPrompt, lastUserMessage, contextLimit, compressionMode = compressionMode, memoryContext = memoryContext, keepRatio = keepRatio, minKeep = minKeep)
 
                 SecureLog.api("SEND", "provider=${config.provider}, model=${config.model}, messages=${messages.size}, contextLimit=$contextLimit, stickerProb=$stickerProbability, stickers=${availableStickers.size}")
 
                 try {
                     val (rawResponse, reasoning) = when (config.provider) {
-                        ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK, ApiProvider.PARTNER -> {
+                        ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
                             callOpenAiCompatibleWithReasoning(config, messages)
                         }
                         ApiProvider.ANTHROPIC -> {
@@ -483,7 +411,7 @@ class AiService(context: Context) : AiServiceProvider {
                         context = systemPrompt
                     )
                 } else when (config!!.provider) {
-                    ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK, ApiProvider.PARTNER -> {
+                    ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
                         callOpenAiCompatible(config, messages)
                     }
                     ApiProvider.ANTHROPIC -> {
@@ -507,16 +435,11 @@ class AiService(context: Context) : AiServiceProvider {
 
     suspend fun generateYandereMessage(companion: CompanionModel, recentMessages: List<ChatMessage>): String? {
         val manager = ServiceRegistry.get(YandereModeManager::class.java)
-        val role = ServiceRegistry.get(UserRepository::class.java)?.selectedRole?.value ?: CompanionRole.GIRLFRIEND
-        val possessiveWord = when (role) {
-            CompanionRole.BOYFRIEND -> "占有欲"
-            CompanionRole.GIRLFRIEND -> "占有欲、吃醋"
-        }
         val hasUsageData = manager?.let {
-            it.buildYandereModeSystemPrompt(role).isNotBlank()
+            it.buildYandereModeSystemPrompt().isNotBlank()
         } ?: false
-        val yanderePrompt = manager?.buildYandereModeSystemPrompt(role)?.takeIf { it.isNotBlank() }
-            ?: "=== 病娇模式附加信息 ===\n用户已经很久没有回复/联系你了，请以略带${possessiveWord}、委屈、担心交织的方式追问。"
+        val yanderePrompt = manager?.buildYandereModeSystemPrompt()?.takeIf { it.isNotBlank() }
+            ?: "=== 病娇模式附加信息 ===\n用户已经很久没有回复/联系你了，请以略带占有欲、吃醋、委屈、担心交织的方式追问。"
 
         val usageHint = if (hasUsageData) {
             "\n5. 如果上面的\"病娇模式附加信息\"里有应用使用数据，优先结合他这段时间到底在用哪个应用来质问/吃醋" +
@@ -529,7 +452,7 @@ class AiService(context: Context) : AiServiceProvider {
             recentMessages = recentMessages,
             settings = null,
             extraSystemPrompt = yanderePrompt,
-            instructionOverride = "以${companion.name}的身份，因为用户一直没有回复/没有联系，主动发一条带${possessiveWord}情绪的追问消息。要求：\n1. 15-50字，像真人聊天一样自然\n2. 语气要体现出因为对方不回应而产生的不安、委屈或担心\n3. 带语气词（呀/呢/啦/嘛/哼/嘿嘿/诶/呜呜/嘤）\n4. 禁止括号，禁止AI感词汇，禁止说教$usageHint"
+            instructionOverride = "以${companion.name}的身份，因为用户一直没有回复/没有联系，主动发一条带占有欲、吃醋情绪的追问消息。要求：\n1. 15-50字，像真人聊天一样自然\n2. 语气要体现出因为对方不回应而产生的不安、委屈或担心\n3. 带语气词（呀/呢/啦/嘛/哼/嘿嘿/诶/呜呜/嘤）\n4. 禁止括号，禁止AI感词汇，禁止说教$usageHint"
         )
     }
 
@@ -564,7 +487,7 @@ class AiService(context: Context) : AiServiceProvider {
 
                 try {
                     val rawResponse = when (config.provider) {
-                        ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK, ApiProvider.PARTNER -> {
+                        ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
                             callOpenAiCompatible(config, messages)
                         }
                         ApiProvider.ANTHROPIC -> {
@@ -625,7 +548,7 @@ class AiService(context: Context) : AiServiceProvider {
     ): String {
         val baseUrl = normalizeOpenAiBaseUrl(config.baseUrl)
         val url = "${baseUrl.trimEnd('/')}/chat/completions"
-        val allKeys = resolveKeysWithPartnerFallback(config).second
+        val allKeys = selectApiKey(config).second
         var lastException: Exception? = null
 
         // [M9 FIX] 复用轻量客户端单例：原每次调用 getEffectiveClient(config).newBuilder().build()
@@ -698,23 +621,8 @@ class AiService(context: Context) : AiServiceProvider {
         val totalLimit: Double?,
         val totalUsed: Double?,
         val totalAvailable: Double?,
-        val remainingBalance: Double?,
-        val rawSubscription: String?,
-        val rawUsage: String?
+        val remainingBalance: Double?
     )
-
-    suspend fun getActiveConfig(): ApiConfig? {
-        return resolveConfig()
-    }
-
-    suspend fun queryBalanceWithConfig(config: ApiConfig): Result<BalanceInfo> = withContext(Dispatchers.IO) {
-        try {
-            queryBalanceInternal(config)
-        } catch (e: Exception) {
-            SecureLog.e("AiService", "queryBalanceWithConfig failed", e)
-            Result.failure(e)
-        }
-    }
 
     suspend fun queryBalance(configId: Long? = null): Result<BalanceInfo> = withContext(Dispatchers.IO) {
         try {
@@ -731,21 +639,9 @@ class AiService(context: Context) : AiServiceProvider {
     }
 
     private suspend fun queryBalanceInternal(config: ApiConfig): Result<BalanceInfo> {
-        var keysToTry = config.getUserApiKeys().takeIf { it.isNotEmpty() }
+        val keysToTry = config.getUserApiKeys().takeIf { it.isNotEmpty() }
             ?: config.getAllApiKeys()
-        
-        // PARTNER 模式下，读取用户配置密钥（强制刷新）
-        if (keysToTry.isEmpty() && config.provider == ApiProvider.PARTNER) {
-            SecureLog.d("AiService", "PARTNER queryBalance: fetching keys from remote server...")
-            val remoteKeys = emptyList<String>()
-            if (remoteKeys.isNotEmpty()) {
-                keysToTry = remoteKeys
-                SecureLog.d("AiService", "Using ${remoteKeys.size} remote keys for balance query")
-            } else {
-                return Result.failure(Exception("无法从服务器获取密钥"))
-            }
-        }
-        
+
         if (keysToTry.isEmpty()) return Result.failure(Exception("API Key 未配置"))
 
         val baseUrl = normalizeOpenAiBaseUrl(config.baseUrl).trimEnd('/')
@@ -767,8 +663,6 @@ class AiService(context: Context) : AiServiceProvider {
         var totalLimit: Double? = null
         var totalUsed: Double? = null
         var totalAvailable: Double? = null
-        var rawSub: String? = null
-        var rawUsage: String? = null
         var lastError: Exception? = null
 
         for (key in keysToTry) {
@@ -782,7 +676,6 @@ class AiService(context: Context) : AiServiceProvider {
                             .get().build()
                         val subRes = executeAdaptive(config, subReq, balanceClient)
                         val subBody = subRes.body?.string() ?: ""
-                        rawSub = subBody
                         if (subRes.isSuccessful && subBody.isNotBlank()) {
                             val subObj = runCatching { org.json.JSONObject(subBody) }.getOrNull()
                             if (subObj != null) {
@@ -805,7 +698,6 @@ class AiService(context: Context) : AiServiceProvider {
                             .get().build()
                         val usageRes = executeAdaptive(config, usageReq, balanceClient)
                         val usageBody = usageRes.body?.string() ?: ""
-                        rawUsage = usageBody
                         if (usageRes.isSuccessful && usageBody.isNotBlank()) {
                             val usageObj = runCatching { org.json.JSONObject(usageBody) }.getOrNull()
                             if (usageObj != null) {
@@ -834,7 +726,7 @@ class AiService(context: Context) : AiServiceProvider {
         }
 
         SecureLog.api("BALANCE", "Query result: limit=$totalLimit used=$totalUsed available=$totalAvailable remaining=$remaining")
-        return Result.success(BalanceInfo(totalLimit, totalUsed, totalAvailable, remaining, rawSub, rawUsage))
+        return Result.success(BalanceInfo(totalLimit, totalUsed, totalAvailable, remaining))
     }
 
     suspend fun fetchModels(baseUrl: String, apiKey: String, provider: ApiProvider? = null, skipCertVerify: Boolean = false): Result<List<String>> {
@@ -855,7 +747,6 @@ class AiService(context: Context) : AiServiceProvider {
                 SecureLog.api("MODELS", "Fetching models from ${url.take(60)}...")
 
                 val fetchClient = when {
-                    provider == ApiProvider.PARTNER -> partnerHttpClient  // custom relay
                     skipCertVerify -> unpinnedClient  // any user-configured provider can skip
                     else -> okHttpClient
                 }
@@ -1003,9 +894,8 @@ class AiService(context: Context) : AiServiceProvider {
     }
 
     // [P2-1] buildProactiveSystemPrompt 副本签名与 AiPromptBuilder 不同（含 settings: ProactiveMessageSettings?），
-    // AiPromptBuilder 版用 role 参数。保留此副本避免行为漂移，仅内部调用委托到 AiContextTools/AiPromptBuilder。
+    // 保留此副本避免行为漂移，仅内部调用委托到 AiContextTools/AiPromptBuilder。
         private fun buildProactiveSystemPrompt(companion: CompanionModel, memoryContext: String = "", settings: ProactiveMessageSettings? = null, userProfileText: String = ""): String {
-        val role = CompanionRole.GIRLFRIEND  // 主动消息固定 GIRLFRIEND 角色（原副本行为）
         // 根据自定义设置注入话题策略（AiPromptBuilder 版无此逻辑，此处保留差异）
         val topicRule = when {
             settings == null -> ""
@@ -1016,7 +906,7 @@ class AiService(context: Context) : AiServiceProvider {
             "\n注意：本次不要追加追问句，说完核心内容即可。\n"
         } else ""
         // 委托 AiPromptBuilder 构建主体，再插入 topicRule/followUpHint
-                val base = AiPromptBuilder.buildProactiveSystemPrompt(companion, memoryContext, role = role, userProfileText = userProfileText)
+                val base = AiPromptBuilder.buildProactiveSystemPrompt(companion, memoryContext, userProfileText = userProfileText)
         // AiPromptBuilder 版已含 persona+memory+timeContext+personaRules，此处需在 memory 后插入策略
         // 简化：若 topicRule/followUpHint 非空，追加到末尾（语义等价，不影响主流程）
         return if (topicRule.isNotBlank() || followUpHint.isNotBlank()) {
@@ -1159,7 +1049,7 @@ $chatText
         val baseUrl = normalizeOpenAiBaseUrl(config.baseUrl)
         val url = "${baseUrl.trimEnd('/')}/chat/completions"
 
-        val (startIdx, allKeys) = resolveKeysWithPartnerFallback(config)
+        val (startIdx, allKeys) = selectApiKey(config)
         var lastException: Exception? = null
 
         val jsonArray = org.json.JSONArray()
@@ -1235,74 +1125,27 @@ $chatText
     }
 
     /**
-     * 为 PARTNER 提供商获取远程密钥的回退逻辑。
-     * PARTNER 的 apiKey 存储在用户配置上，本地 apiKey 字段为空。
-     * 如果本地没有可用密钥，则从 RemoteKeyProvider 动态获取。
-     */
-    private suspend fun resolveKeysWithPartnerFallback(config: ApiConfig): Pair<Int, List<String>> {
-        val (startIdx, keys) = selectApiKey(config)
-        if (keys.isEmpty() && config.provider == ApiProvider.PARTNER) {
-            SecureLog.d("AiService", "PARTNER keys empty, fetching from RemoteKeyProvider...")
-            val remoteKeys = emptyList<String>()
-            if (remoteKeys.isNotEmpty()) {
-                SecureLog.d("AiService", "Fetched ${remoteKeys.size} remote keys for PARTNER send path")
-                return 0 to remoteKeys
-            }
-            SecureLog.w("AiService", "RemoteKeyProvider returned no keys for PARTNER")
-        }
-        return startIdx to keys
-    }
-
-    private suspend fun callOpenAiCompatibleWithReasoning(config: ApiConfig, messages: List<Message>): Pair<String, String?> {
-        // 委托到带工具参数的重载，不传工具（保持向后兼容）
-        val result = callOpenAiCompatibleWithTools(config, messages, toolsJson = null)
-        return Pair(result.first, result.second)
-    }
-
-    /**
-     * OpenAI 兼容接口调用（支持 tools + tool_calls 解析）。
+     * OpenAI 兼容接口调用。
      *
-     * @param toolsJson OpenAI tools 数组 JSON 字符串，null 表示不传 tools
-     * @return 四元组 (content, reasoningContent, toolCalls, finishReason)
-     *         - 正常回复：content 非空，toolCalls=null
-     *         - 工具调用：content 可能为空，toolCalls 非空，finishReason="tool_calls"
+     * @return (content, reasoningContent)
      */
-    private suspend fun callOpenAiCompatibleWithTools(
+    private suspend fun callOpenAiCompatibleWithReasoning(
         config: ApiConfig,
         messages: List<Message>,
-        toolsJson: String?,
         allowTransientRetry: Boolean = true
-    ): Tuple4<String, String?, List<com.lianyu.ai.domain.AiToolCall>?, String?> {
+    ): Pair<String, String?> {
         val safeTemp = config.temperature.coerceIn(0.1f, 1.5f)
         val baseUrl = normalizeOpenAiBaseUrl(config.baseUrl)
         val url = "${baseUrl.trimEnd('/')}/chat/completions"
 
-        val (startIdx, allKeys) = resolveKeysWithPartnerFallback(config)
+        val (startIdx, allKeys) = selectApiKey(config)
         var lastException: Exception? = null
 
         val jsonArray = org.json.JSONArray()
         for (msg in messages) {
             val msgObj = org.json.JSONObject()
             msgObj.put("role", msg.role)
-            // content 可能为 null（tool_calls 响应），用 putOpt 避免 NPE
             msgObj.putOpt("content", msg.content)
-            // tool_calls 消息需要回传
-            msg.tool_calls?.let { toolCalls ->
-                val tcArray = org.json.JSONArray()
-                for (tc in toolCalls) {
-                    val tcObj = org.json.JSONObject()
-                    tcObj.put("id", tc.id)
-                    tcObj.put("type", tc.type)
-                    val fnObj = org.json.JSONObject()
-                    fnObj.put("name", tc.function.name)
-                    fnObj.put("arguments", tc.function.arguments)
-                    tcObj.put("function", fnObj)
-                    tcArray.put(tcObj)
-                }
-                msgObj.put("tool_calls", tcArray)
-            }
-            // tool 角色的消息带 tool_call_id
-            msg.tool_call_id?.let { msgObj.put("tool_call_id", it) }
             jsonArray.put(msgObj)
         }
 
@@ -1324,11 +1167,6 @@ $chatText
                         "max_tokens"
                     }
                     jsonBody.put(maxTokensParam, maxTokens)
-                }
-                // 工具调用：注入 tools + tool_choice
-                if (!toolsJson.isNullOrBlank() && toolsJson != "[]") {
-                    jsonBody.put("tools", org.json.JSONArray(toolsJson))
-                    jsonBody.put("tool_choice", "auto")
                 }
 
                 val requestBuilder = okhttp3.Request.Builder()
@@ -1368,20 +1206,6 @@ $chatText
                 val finishReason = choice?.finish_reason
                 SecureLog.api("RESPONSE", "len=${rawContent?.length ?: 0}, reasoningLen=${reasoning?.length ?: 0}, finish=$finishReason")
 
-                // 解析 tool_calls
-                val toolCalls = message?.tool_calls?.map { tc ->
-                    com.lianyu.ai.domain.AiToolCall(
-                        id = tc.id,
-                        name = tc.function.name,
-                        arguments = tc.function.arguments
-                    )
-                }
-
-                // 有 tool_calls 时，content 可能为空，这是正常的
-                if (!toolCalls.isNullOrEmpty()) {
-                    return Tuple4("", reasoning, toolCalls, finishReason ?: "tool_calls")
-                }
-
                 var content = if (!rawContent.isNullOrBlank()) {
                     stripThinkingContent(rawContent)
                 } else {
@@ -1412,7 +1236,7 @@ $chatText
                     throw Exception("模型仅返回了思考过程，未生成实际回复，请重试")
                 }
 
-                return Tuple4(content, reasoning, null, finishReason)
+                return Pair(content, reasoning)
             } catch (e: Exception) {
                 lastException = e
                 markKeyFailed(currentKey)
@@ -1431,15 +1255,10 @@ $chatText
         if (allowTransientRetry && isTransient) {
             SecureLog.w("AiService", "检测到瞬时性失败，1.5秒后自动重试一次: ${finalException.message}")
             kotlinx.coroutines.delay(1500)
-            return callOpenAiCompatibleWithTools(config, messages, toolsJson, allowTransientRetry = false)
+            return callOpenAiCompatibleWithReasoning(config, messages, allowTransientRetry = false)
         }
         throw finalException
     }
-
-    /** 简易四元组（Kotlin 无内置 Tuple4） */
-    private data class Tuple4<A, B, C, D>(
-        val first: A, val second: B, val third: C, val fourth: D
-    )
 
     private fun stripThinkingContent(content: String): String {
         var result = content
@@ -1692,7 +1511,7 @@ $chatText
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, ntpTimeEnabled = false, role = CompanionRole.GIRLFRIEND, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, ntpTimeEnabled = false, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
 
                 SecureLog.api("VISION", "provider=${config.provider}, model=${config.model}, image=$imagePath")
@@ -1707,7 +1526,7 @@ $chatText
                     val visionClient = visionHttpClient
 
                     val rawResponse = when (config.provider) {
-                        ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK, ApiProvider.PARTNER -> {
+                        ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
                             callOpenAiCompatibleVision(config, sortedHistory, systemPrompt, lastUserMessage, imageBase64, mimeType, visionClient)
                         }
                         ApiProvider.ANTHROPIC -> {
@@ -1796,7 +1615,7 @@ $chatText
         val safeTemp = config.temperature.coerceIn(0.1f, 1.5f)
         val baseUrl = normalizeOpenAiBaseUrl(config.baseUrl)
         val url = "${baseUrl.trimEnd('/')}/chat/completions"
-        val allKeys = resolveKeysWithPartnerFallback(config).second
+        val allKeys = selectApiKey(config).second
         if (allKeys.isEmpty()) {
             throw Exception("API Key 为空，请检查视觉模型配置")
         }
@@ -2018,111 +1837,6 @@ $chatText
         return sendMessage(entity, messages, stickerProbability, ntpTimeEnabled)
     }
 
-    override suspend fun sendMessage(
-        companion: AiCompanionInfo,
-        history: List<AiChatMessage>,
-        stickerProbability: Int,
-        ntpTimeEnabled: Boolean,
-        tools: List<AiTool>?
-    ): AiResponse {
-        if (tools.isNullOrEmpty()) {
-            return sendMessage(companion, history, stickerProbability, ntpTimeEnabled)
-        }
-        val entity = companion.toCompanionEntity()
-        val messages = history.map { it.toChatMessage() }
-        return sendMessageWithTools(entity, messages, stickerProbability, ntpTimeEnabled, tools)
-    }
-
-    /**
-     * 带工具调用能力的消息发送。
-     * 请求注入 tools 定义，响应解析 tool_calls 并返回给调用方（ChatViewModel 负责执行循环）。
-     */
-    private suspend fun sendMessageWithTools(
-        companion: CompanionModel?,
-        history: List<ChatMessage>,
-        stickerProbability: Int,
-        ntpTimeEnabled: Boolean,
-        tools: List<AiTool>
-    ): AiResponse {
-        if (companion == null) return AiResponse("抱歉，找不到角色信息。")
-
-        return SecureLog.timed("AiService", "sendMessageWithTools") {
-            withContext(Dispatchers.IO) {
-                val config = resolveConfig()
-                    ?: return@withContext AiResponse("请先配置并启用可用的API。")
-                if (config.model.isBlank()) {
-                    return@withContext AiResponse("模型名未配置。")
-                }
-
-                val sortedHistory = history.sortedBy { it.timestamp }
-                val sanitizedHistory = if (config.provider == ApiProvider.PARTNER) {
-                    sortedHistory
-                } else {
-                    sortedHistory.map { msg ->
-                        if (msg.isFromUser) msg.copy(content = com.lianyu.ai.common.safety.DifferentialPrivacyFilter.sanitize(msg.content))
-                        else msg
-                    }
-                }
-                val lastUserMessage = sanitizedHistory.lastOrNull { it.isFromUser }?.content ?: ""
-                val contextLimit = appSettingsStore.getContextLimit()
-                                val innerThoughtEnabled = companion?.id?.let { appSettingsStore.getInnerThoughtEnabled(it) } ?: false
-                val compressionMode = appSettingsStore.getContextCompressionMode()
-                val keepRatio = appSettingsStore.getCompressionKeepRatio()
-                val minKeep = appSettingsStore.getCompressionMinKeep()
-                val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit)
-                val storyContext = memoryProvider.getStoryContext(companion.id).take(1200)
-                val role = userRepository.selectedRole.value
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, emptyList(), stickerProbability, innerThoughtEnabled, ntpTimeEnabled = false, role = role, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
-                val systemPrompt = baseSystemPrompt
-                val messages = buildMessages(sanitizedHistory, systemPrompt, lastUserMessage, contextLimit, compressionMode = compressionMode, memoryContext = memoryContext, keepRatio = keepRatio, minKeep = minKeep)
-
-                SecureLog.api("SEND", "provider=${config.provider}, model=${config.model}, messages=${messages.size}, tools=${tools.size}")
-
-                try {
-                    val toolsJson = com.lianyu.ai.domain.ToolRegistry.toolDefinitionsJson()
-                    val result = when (config.provider) {
-                        ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK, ApiProvider.PARTNER -> {
-                            callOpenAiCompatibleWithTools(config, messages, toolsJson)
-                        }
-                        ApiProvider.ANTHROPIC -> {
-                            // Anthropic 路径暂不支持 tools，降级为普通调用
-                            val resp = callAnthropic(config, messages, systemPrompt)
-                            Tuple4(resp, null, null, null)
-                        }
-                    }
-                    val rawResponse = result.first
-                    val reasoning = result.second
-                    val toolCalls = result.third
-                    val finishReason = result.fourth
-
-                    recordTokenUsage(companion.id, messages.size, rawResponse.length + (toolCalls?.joinToString("") { it.arguments }?.length ?: 0))
-
-                    // 有 tool_calls：直接返回，不做事后处理，由 ChatViewModel 执行循环
-                    if (!toolCalls.isNullOrEmpty()) {
-                        SecureLog.api("TOOL_CALL", "count=${toolCalls.size}, names=${toolCalls.map { it.name }}")
-                        return@withContext AiResponse(
-                            content = "",
-                            reasoningContent = reasoning,
-                            toolCalls = toolCalls,
-                            finishReason = finishReason
-                        )
-                    }
-
-                    if (rawResponse.isBlank()) {
-                        throw Exception("API返回空内容，请检查模型名是否正确")
-                    }
-
-                    val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse, sortedHistory)
-
-                    AiResponse(cleaned, reasoning, null, finishReason)
-                } catch (e: Exception) {
-                    SecureLog.e("AiService", "sendMessageWithTools failed", e)
-                    throw Exception(formatApiException(e))
-                }
-            }
-        }
-    }
-
     override suspend fun sendMessageWithImage(
         companion: AiCompanionInfo,
         history: List<AiChatMessage>,
@@ -2253,7 +1967,7 @@ $chatText
 
         try {
             val rawResponse = when (config.provider) {
-                ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK, ApiProvider.PARTNER -> {
+                ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
                     callOpenAiCompatible(config, messages)
                 }
                 ApiProvider.ANTHROPIC -> {
