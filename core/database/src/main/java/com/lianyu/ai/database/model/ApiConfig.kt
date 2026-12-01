@@ -25,25 +25,12 @@ data class ApiConfig(
     val skipCertVerify: Boolean = false,
     val formatHint: String = "openai"  // "openai" | "anthropic" | "iflytek" — API format hint for CUSTOM provider
 ) {
-    companion object {
-        val BUILTIN_KEYS = mapOf<ApiProvider, List<String>>(
-            // 开源版不包含内置密钥
-        )
-    }
-
     fun getAllApiKeys(): List<String> {
         val keys = mutableListOf<String>()
         val mainKey = apiKey.trim()
         if (mainKey.isNotEmpty()) keys.add(mainKey)
         if (extraApiKeys.isNotBlank()) {
             keys.addAll(extraApiKeys.split(",").map { it.trim() }.filter { it.isNotEmpty() })
-        }
-        // 开源版不包含内置密钥
-        if (provider != ApiProvider.PARTNER) {
-            val builtin = BUILTIN_KEYS[provider]
-            if (builtin != null) {
-                keys.addAll(builtin)
-            }
         }
         return keys.distinct()
     }
@@ -75,7 +62,6 @@ enum class ApiProvider(val displayName: String, val defaultBaseUrl: String, val 
     SILICONFLOW("硅基流动", "https://api.siliconflow.cn/v1/", "Qwen/Qwen2.5-7B-Instruct"),
     OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1/", "openai/gpt-4o-mini"),
     GROQ("Groq", "https://api.groq.com/openai/v1/", "llama-3.1-8b-instant"),
-    PARTNER("自定义中继", "", ""),
     CUSTOM("自定义 API", "", ""),
     IFLYTEK("讯飞星火", "https://spark-api-open.xf-yun.com/v1/", "generalv3.5")
 }
