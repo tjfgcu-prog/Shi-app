@@ -3,7 +3,6 @@ package com.lianyu.ai.database.repository
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
-import com.lianyu.ai.common.CompanionRole
 import com.lianyu.ai.common.UserSelfProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,11 +28,6 @@ class UserRepository(context: Context) {
         ).sanitized()
     )
     val bannerTransform: StateFlow<BannerTransform> = _bannerTransform
-    
-    private val _selectedRole = MutableStateFlow(
-        CompanionRole.fromName(prefs.getString("selected_role", null))
-    )
-    val selectedRole: StateFlow<CompanionRole> = _selectedRole
 
     fun updateUserName(name: String) {
         prefs.edit { putString("user_name", name) }
