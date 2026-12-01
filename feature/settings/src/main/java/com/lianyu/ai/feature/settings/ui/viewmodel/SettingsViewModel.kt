@@ -222,15 +222,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val status: ConnectionStatus,
         val latencyMs: Long = 0L,
         val errorMessage: String? = null,
-        val errorCode: String? = null,
-        // Group info from handshake
-        val groupName: String? = null,
-        val remainingQuota: Double = 0.0,
-        val dailyLimit: Double? = null,
-        val rpmLimit: Int = 0,
-        val discount: Double = 1.0,
-        // Server-side client_id (e.g. client_81a46fa0) from handshake
-        val clientId: String? = null,
+        val errorCode: String? = null
     )
 
     fun connectionKey(config: ApiConfig): String =
@@ -382,35 +374,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /** 设置页打开时自动刷新 PARTNER 握手（获取最新限额/余额） */
-    fun refreshPartnerQuota() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val allConfigs = repository.getAllConfigs().first()
-            val partnerConfig = allConfigs.firstOrNull { it.provider == ApiProvider.PARTNER } ?: return@launch
-            val key = connectionKey(partnerConfig)
-            try {
-                val handshakeJson = com.lianyu.ai.common.RemoteKeyProvider.openSourceHandshake(getApplication())
-                val ok = handshakeJson.optBoolean("ok", false)
-                val latency = handshakeJson.optLong("latency_ms", 0)
-                if (ok) {
-                    val clientId = handshakeJson.optString("client_id").ifEmpty { null }
-                    val sessionToken = handshakeJson.optString("session_token").ifEmpty { null }
-                    
-                    val groupName = handshakeJson.optString("group_name").ifEmpty { null }
-                    val remaining = handshakeJson.optDouble("remaining", 0.0)
-                    val daily = if (handshakeJson.has("daily_quota_limit") && !handshakeJson.isNull("daily_quota_limit"))
-                        handshakeJson.optDouble("daily_quota_limit") else null
-                    val rpm = handshakeJson.optInt("rpm_limit", 0)
-                    val disc = handshakeJson.optDouble("discount", 1.0)
-                    updateConnectionStatus(key, ConnectionResult(
-                        ConnectionStatus.CONNECTED, latency, null, null,
-                        groupName, remaining, daily, rpm, disc, clientId
-                    ))
-                }
-            } catch (_: Exception) { /* silent — don't downgrade on refresh failure */ }
-        }
-    }
-
     fun testConnection(config: ApiConfig) {
         viewModelScope.launch(Dispatchers.IO) {
             val key = connectionKey(config)
@@ -423,66 +386,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             SecureLog.d("SettingsViewModel", "Testing config: provider=${config.provider}, baseUrl=${config.baseUrl}, model=${config.model}")
             SecureLog.d("SettingsViewModel", "Available keys: ${allKeys.size} (userKey=${config.apiKey.takeIf { it.isNotBlank() }?.take(8)}..., remote=${allKeys.size > 1})")
             SecureLog.d("SettingsViewModel", "isEnabled=${config.isEnabled}, connectionTested=${config.connectionTested}")
-            SecureLog.d("SettingsViewModel", "isPARTNER=${config.provider == ApiProvider.PARTNER}, providerName=${config.provider.name}")
+            SecureLog.d("SettingsViewModel", "providerName=${config.provider.name}")
 
-            // 对于 PARTNER 类型：直接调用 handshake 端点
-            if (config.provider == ApiProvider.PARTNER) {
-                SecureLog.d("SettingsViewModel", "PARTNER: calling handshake endpoint...")
-                try {
-                    val handshakeJson = com.lianyu.ai.common.RemoteKeyProvider.openSourceHandshake(getApplication())
-                    val ok = handshakeJson.optBoolean("ok", false)
-                    val latency = handshakeJson.optLong("latency_ms", 0)
-                    val errorCode = handshakeJson.optString("error").ifEmpty { null }
-                    val clientId = handshakeJson.optString("client_id").ifEmpty { null }
-                    val sessionToken = handshakeJson.optString("session_token").ifEmpty { null }
-
-                    if (ok && clientId != null && sessionToken != null) {
-                        val groupName = handshakeJson.optString("group_name").ifEmpty { null }
-                        val remaining = handshakeJson.optDouble("remaining", 0.0)
-                        val daily = if (handshakeJson.has("daily_quota_limit") && !handshakeJson.isNull("daily_quota_limit"))
-                            handshakeJson.optDouble("daily_quota_limit") else null
-                        val rpm = handshakeJson.optInt("rpm_limit", 0)
-                        val disc = handshakeJson.optDouble("discount", 1.0)
-
-                        
-                        updateConnectionStatus(key, ConnectionResult(
-                            ConnectionStatus.CONNECTED, latency, null, null,
-                            groupName, remaining, daily, rpm, disc, clientId
-                        ))
-                        SecureLog.d("SettingsViewModel", "PARTNER handshake OK clientId=$clientId latency=${latency}ms")
-                        return@launch
-                    } else {
-                        val err = errorCode ?: "unknown"
-                        // key_disabled: admin disabled the key, show the disabled client_id
-                        if (err == "key_disabled" && clientId != null) {
-                            updateConnectionStatus(key, ConnectionResult(
-                                ConnectionStatus.FAILED, latency,
-                                "密钥已被管理员禁用", err, clientId = clientId
-                            ))
-                        } else {
-                            updateConnectionStatus(key, ConnectionResult(
-                                ConnectionStatus.FAILED, latency,
-                                "连接失败", err
-                            ))
-                        }
-                        SecureLog.e("SettingsViewModel", "PARTNER handshake FAILED error=$err")
-                        return@launch
-                    }
-                } catch (e: Exception) {
-                    updateConnectionStatus(key, ConnectionResult(
-                        ConnectionStatus.FAILED, 0L,
-                        "无法连接服务器: ${e.message}", "network_error"
-                    ))
-                    SecureLog.e("SettingsViewModel", "PARTNER handshake exception: ${e.message}")
-                    return@launch
-                }
-            }
-
-            // 非 PARTNER：原有逻辑
             var currentConfig = config
 
             if (allKeys.isEmpty()) {
-                updateConnectionStatus(key, ConnectionResult(ConnectionStatus.FAILED, 0L, "API Key 为空，请填写主密钥或检查远程Key服务"))
+                updateConnectionStatus(key, ConnectionResult(ConnectionStatus.FAILED, 0L, "API Key 为空，请填写主密钥"))
                 // [P4 NOTE] return@launch 在 try 内跳过 finally，但 finally 仅在 status==TESTING 时改 FAILED；
                 // 上面已设 FAILED，finally 为 no-op，故安全。
                 return@launch
@@ -495,7 +404,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val userModel = currentConfig.model.trim()
 
             if (userModel.isBlank() ||
-                currentConfig.provider == ApiProvider.PARTNER ||
                 currentConfig.provider == ApiProvider.CUSTOM) {
 
                 val aiService = aiService
@@ -518,24 +426,8 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
 
                     
 
-                    // [FIX] PARTNER 始终走本地随机选择，避免 server randomModel 固定导致每次相同
-                    // 非 PARTNER: 用户已填模型名则尊重用户选择，未填则自动选第一个 chat 模型
+                    // 用户已填模型名则尊重用户选择，未填则自动选第一个 chat 模型
                     val testModel = when {
-                        currentConfig.provider == ApiProvider.PARTNER -> {
-                            val serverModel = com.lianyu.ai.common.RemoteKeyProvider.getRandomModel(getApplication())?.takeIf { it.isNotBlank() }
-                            // 若可用 chat 模型 > 1，随机选；否则从所有非 embedding 模型中随机
-                            val candidatePool = if (chatModels.size > 1) chatModels
-                            else models.filter { !it.contains("embed", ignoreCase = true) && !it.contains("moderation", ignoreCase = true) }
-                            val chosenModel = if (candidatePool.size > 1) {
-                                com.lianyu.ai.network.AiService.familyBalancedRandom(candidatePool)
-                            } else {
-                                serverModel ?: chatModels.firstOrNull()
-                                ?: models.firstOrNull { !it.contains("embed", ignoreCase = true) && !it.contains("moderation", ignoreCase = true) }
-                                ?: models.first()
-                            }
-                            SecureLog.d("SettingsViewModel", "PARTNER test model: chosen=$chosenModel, server=$serverModel, chatModels=${chatModels.size}, candidatePool=${candidatePool.size}")
-                            chosenModel
-                        }
                         // 用户已手动填写模型名 -> 尊重用户选择
                         userModel.isNotBlank() -> userModel
                         chatModels.isNotEmpty() -> chatModels.first()
@@ -583,8 +475,7 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
                     ApiProvider.OPENROUTER,
                     ApiProvider.GROQ,
                     ApiProvider.CUSTOM,
-                    ApiProvider.IFLYTEK,
-                    ApiProvider.PARTNER -> aiService.callOpenAiCompatibleForTest(testConfig, testMessages)
+                    ApiProvider.IFLYTEK -> aiService.callOpenAiCompatibleForTest(testConfig, testMessages)
                     ApiProvider.ANTHROPIC -> aiService.callAnthropicForTest(testConfig, testMessages, "Be helpful.")
                 }
             }.also {
@@ -621,8 +512,6 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
                 
                 updateConnectionStatus(key, ConnectionResult(ConnectionStatus.FAILED, latencyMs, friendlyError,
                     errorCode = when {
-                        errorMsg.contains("upstream_unreachable") -> "upstream_unreachable"
-                        errorMsg.contains("account_blocked") -> "account_blocked"
                         errorMsg.contains("timeout") -> "timeout"
                         errorMsg.contains("resolve host") || errorMsg.contains("refused") -> "network_error"
                         else -> null
@@ -700,7 +589,6 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
             _modelFetchStates.value = _modelFetchStates.value.toMutableMap().apply {
                 put(provider, ModelFetchState(isLoading = true))
             }
-            var earlyReturn = false
             try {
                 val aiService = aiService
                 val resolvedProvider = try {
@@ -708,24 +596,8 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
                 } catch (e: Exception) {
                     null
                 }
-                
-                // PARTNER 模式下，如果 apiKey 为空，由用户配置
-                var keyToUse = apiKey
-                if (resolvedProvider == ApiProvider.PARTNER && keyToUse.isBlank()) {
-                    SecureLog.d("SettingsViewModel", "PARTNER fetchModels: fetching keys from remote server...")
-                    val remoteKeys = emptyList<String>()
-                    if (remoteKeys.isNotEmpty()) {
-                        keyToUse = remoteKeys.first()
-                        SecureLog.d("SettingsViewModel", "Using remote key for fetchModels: ${keyToUse.take(8)}...")
-                    } else {
-                        _modelFetchStates.value = _modelFetchStates.value.toMutableMap().apply {
-                            put(provider, ModelFetchState(errorMessage = "无法由用户配置密钥"))
-                        }
-                        earlyReturn = true
-                    }
-                }
-                if (!earlyReturn) {
-                val result = aiService.fetchModels(baseUrl, keyToUse, resolvedProvider, skipCertVerify)
+
+                val result = aiService.fetchModels(baseUrl, apiKey, resolvedProvider, skipCertVerify)
                 result.onSuccess { models ->
                     _fetchedModels.value = _fetchedModels.value.toMutableMap().apply {
                         put(provider, models)
@@ -737,7 +609,6 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
                     _modelFetchStates.value = _modelFetchStates.value.toMutableMap().apply {
                         put(provider, ModelFetchState(errorMessage = error.message ?: "模型列表获取失败"))
                     }
-                }
                 }
             } catch (e: Exception) {
                 _modelFetchStates.value = _modelFetchStates.value.toMutableMap().apply {
@@ -751,22 +622,7 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
         viewModelScope.launch(Dispatchers.IO) {
             _balanceQueryFailed.value = false
             val aiService = aiService
-            val result = if (configId != null) {
-                aiService.queryBalance(configId)
-            } else {
-                val activeConfig = aiService.getActiveConfig()
-                if (activeConfig != null) {
-                    aiService.queryBalance(activeConfig.id.takeIf { it > 0 })
-                } else {
-                    val builtinConfig = ApiConfig(
-                        provider = ApiProvider.PARTNER,
-                        apiKey = "",
-                        baseUrl = ApiProvider.PARTNER.defaultBaseUrl,
-                        model = ApiProvider.PARTNER.defaultModel
-                    )
-                    aiService.queryBalanceWithConfig(builtinConfig)
-                }
-            }
+            val result = aiService.queryBalance(configId)
             result.onSuccess { balance ->
                 _balanceInfo.value = balance
                 _balanceQueryFailed.value = false
