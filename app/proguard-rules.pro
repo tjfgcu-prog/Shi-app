@@ -20,9 +20,8 @@
 
 
 # Strip Android logging in release builds.
-# EXCEPTION: SecureLog.critical() uses Log.wtf — keep the class intact.
+# SecureLog is kept intact.
 -keep class com.lianyu.ai.common.SecureLog { *; }
--keep class com.lianyu.ai.common.RemoteKeyProvider { *; }
 -keep class com.lianyu.ai.network.CertificatePins { *; }
 
 # 🔒 ServiceRegistry: reflection-based register()/get() — must survive obfuscation
