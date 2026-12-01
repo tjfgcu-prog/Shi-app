@@ -70,7 +70,6 @@ fun TokenUsageScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     
-    var isVisible by remember { mutableStateOf(true) }
     var todayUsage: TokenUsage? by remember { mutableStateOf(null) }
     var weekStats: TokenUsageDao.TotalStats? by remember { mutableStateOf(null) }
     var monthStats: TokenUsageDao.TotalStats? by remember { mutableStateOf(null) }

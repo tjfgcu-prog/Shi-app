@@ -113,7 +113,6 @@ import com.lianyu.ai.uicommon.theme.PetalPrimary
 import com.lianyu.ai.uicommon.theme.ThemeMode
 import com.lianyu.ai.uicommon.theme.ThemeViewModel
 import com.lianyu.ai.common.AppSettingsStore
-import com.lianyu.ai.common.SecureLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.lianyu.ai.domain.LocalModelResult
@@ -177,7 +176,6 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         viewModel.refreshConnectionStatus()
-        viewModel.refreshPartnerQuota()
     }
 
     LaunchedEffect(Unit) {
@@ -506,7 +504,7 @@ private fun ApiCardsSection(
         ) {
             
 
-            configs.filter { it.provider != ApiProvider.PARTNER }.forEach { config ->
+            configs.forEach { config ->
                 val result = connectionStatus[viewModel.connectionKey(config)]
                     ?: SettingsViewModel.ConnectionResult(SettingsViewModel.ConnectionStatus.UNKNOWN)
                 val isExpanded = expandedProvider == config.provider
@@ -907,53 +905,34 @@ fun ApiConfigEditDialog(
     var showSkipCertConfirm by remember { mutableStateOf(false) }
     var formatHint by remember { mutableStateOf(config.formatHint) }
     var lastFetchedParams by remember { mutableStateOf("") }
-    val context = LocalContext.current
 
-    val isPartner = config.provider == ApiProvider.PARTNER
     val isCustom = config.provider == ApiProvider.CUSTOM
-    val isValid = apiKey.isNotBlank() || baseUrl.isNotBlank() || isPartner
+    val isValid = apiKey.isNotBlank() || baseUrl.isNotBlank()
     val hasModels = availableModels.isNotEmpty()
 
     val selectedModelText = when {
         modelFetchState.isLoading -> "正在获取模型列表..."
         hasModels -> model.ifEmpty { "请选择模型" }
-        isPartner && apiKey.isBlank() -> "密钥将从服务器自动获取，直接点击测试"
         else -> "填写密钥后自动拉取模型"
     }
 
     LaunchedEffect(apiKey, baseUrl, config.provider) {
         val fetchParams = baseUrl.trim() + "|" + apiKey.trim()
-        // PARTNER：baseUrl 非空即可自动拉取（密钥可空，由服务器下发）
         // CUSTOM：baseUrl 和 apiKey 都非空才自动拉取
         val shouldFetch = baseUrl.isNotBlank() &&
-                (isPartner || (isCustom && apiKey.isNotBlank())) &&
+                isCustom && apiKey.isNotBlank() &&
                 fetchParams != lastFetchedParams
         if (shouldFetch) {
             delay(600)
             lastFetchedParams = fetchParams
-            // PARTNER 模式下，如果用户没有填写密钥，使用空字符串触发由用户配置
-            val keyToUse = apiKey.trim()
-            onFetchModels?.invoke(baseUrl, keyToUse, skipCertVerify)
+            onFetchModels?.invoke(baseUrl, apiKey.trim(), skipCertVerify)
         }
     }
 
     LaunchedEffect(availableModels, config.provider) {
-        if ((isPartner || isCustom) && availableModels.isNotEmpty()) {
-            model = if (isPartner) {
-                // [FIX] PARTNER 始终本地随机，避免 server randomModel 固定导致每次相同
-                val serverModel = com.lianyu.ai.common.RemoteKeyProvider.getRandomModel(context)
-                    ?.takeIf { it.isNotBlank() && availableModels.contains(it) }
-                val chosenModel = if (availableModels.size > 1) {
-                    com.lianyu.ai.network.AiService.familyBalancedRandom(availableModels)
-                } else {
-                    serverModel ?: availableModels.first()
-                }
-                SecureLog.d("SettingsScreen", "PARTNER auto-select model: chosen=$chosenModel, server=$serverModel, available=${availableModels.size}")
-                chosenModel
-            } else {
-                // CUSTOM: auto-select first only when model is blank
-                if (model.isBlank()) availableModels.first() else model
-            }
+        if (isCustom && availableModels.isNotEmpty()) {
+            // CUSTOM: auto-select first only when model is blank
+            if (model.isBlank()) model = availableModels.first()
         }
     }
 
@@ -1115,10 +1094,7 @@ fun ApiConfigEditDialog(
                                 // 重新获取模型列表时清空已选模型，触发自动重新随机
                                 model = ""
                                 lastFetchedParams = ""
-                                val keyToUse = apiKey.trim().ifBlank {
-                                    ApiConfig.BUILTIN_KEYS[ApiProvider.PARTNER]?.firstOrNull() ?: ""
-                                }
-                                onFetchModels?.invoke(baseUrl, keyToUse, skipCertVerify)
+                                onFetchModels?.invoke(baseUrl, apiKey.trim(), skipCertVerify)
                             },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp),
@@ -1242,39 +1218,37 @@ fun ApiConfigEditDialog(
                     }
                 }
 
-                // 跳过证书验证 — 仅对非 PARTNER 的 provider 显示（PARTNER 始终固定证书）
-                if (!isPartner) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "跳过证书验证",
-                                color = textPrimaryColor,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "⚠️ 仅限自托管/内网服务器，开启后不再验证 SSL 证书",
-                                color = PetalOrange,
-                                fontSize = 11.sp
-                            )
-                        }
-                        Switch(
-                            checked = skipCertVerify,
-                            onCheckedChange = { turnedOn ->
-                                if (turnedOn) showSkipCertConfirm = true else skipCertVerify = false
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = PetalOrange,
-                                checkedTrackColor = PetalOrange.copy(alpha = 0.3f),
-                                uncheckedThumbColor = dividerColor,
-                                uncheckedTrackColor = dividerColor.copy(alpha = 0.2f)
-                            )
+                // 跳过证书验证
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "跳过证书验证",
+                            color = textPrimaryColor,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "⚠️ 仅限自托管/内网服务器，开启后不再验证 SSL 证书",
+                            color = PetalOrange,
+                            fontSize = 11.sp
                         )
                     }
+                    Switch(
+                        checked = skipCertVerify,
+                        onCheckedChange = { turnedOn ->
+                            if (turnedOn) showSkipCertConfirm = true else skipCertVerify = false
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = PetalOrange,
+                            checkedTrackColor = PetalOrange.copy(alpha = 0.3f),
+                            uncheckedThumbColor = dividerColor,
+                            uncheckedTrackColor = dividerColor.copy(alpha = 0.2f)
+                        )
+                    )
                 }
 
         if (showSkipCertConfirm) {

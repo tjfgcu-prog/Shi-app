@@ -61,7 +61,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lianyu.ai.database.model.ApiConfig
-import com.lianyu.ai.database.model.ApiProvider
 import com.lianyu.ai.feature.settings.ui.viewmodel.SettingsViewModel
 import com.lianyu.ai.uicommon.theme.PetalError
 import com.lianyu.ai.uicommon.theme.PetalGreen
@@ -74,11 +73,8 @@ import com.lianyu.ai.uicommon.theme.PetalSurfaceContainerLow
 
 
 
-// ═══ 自定义中继 error code mapping ═══
+// ═══ 连接测试 error code mapping ═══
 private fun mapErrorCode(code: String): String = when (code) {
-    "upstream_unreachable" -> "上游不通"
-    "account_blocked" -> "已冻结"
-    "key_disabled" -> "密钥已禁用"
     "network_error" -> "网络不通"
     "timeout" -> "超时"
     else -> "失败"
@@ -238,44 +234,7 @@ fun PetalSavedApiCard(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Model info
-                if (config.provider == ApiProvider.PARTNER) {
-                    Text("模型: 自动分配", color = PetalGreen, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    if (connectionResult.status == SettingsViewModel.ConnectionStatus.CONNECTED) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Column {
-                            Text("延迟: ${connectionResult.latencyMs}ms | 状态: 已连接",
-                                color = PetalGreen, fontSize = 12.sp)
-                            connectionResult.clientId?.let { cid ->
-                                Text("Client ID: $cid",
-                                    color = PetalGreen.copy(alpha = 0.7f), fontSize = 11.sp)
-                            }
-                            connectionResult.groupName?.let { gn ->
-                                Text("组: $gn | 剩余: $${String.format("%.2f", connectionResult.remainingQuota)}",
-                                    color = PetalGreen.copy(alpha = 0.8f), fontSize = 11.sp)
-                            }
-                            if (connectionResult.rpmLimit > 0) {
-                                Text("RPM: ${connectionResult.rpmLimit} | 日限额: $${connectionResult.dailyLimit ?: "∞"}",
-                                    color = PetalGreen.copy(alpha = 0.7f), fontSize = 11.sp)
-                            }
-                        }
-                    } else if (connectionResult.status == SettingsViewModel.ConnectionStatus.FAILED) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val errCode = connectionResult.errorCode ?: "unknown"
-                        val errLabel = mapErrorCode(errCode)
-                        Column {
-                            Text("$errLabel | error=${errCode} | latency=${connectionResult.latencyMs}ms",
-                                color = PetalError, fontSize = 12.sp)
-                            connectionResult.clientId?.let { cid ->
-                                Text("Client ID: $cid",
-                                    color = PetalError.copy(alpha = 0.7f), fontSize = 11.sp)
-                            }
-                            connectionResult.errorMessage?.let { msg ->
-                                Text(msg, color = PetalError.copy(alpha = 0.7f), fontSize = 11.sp)
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                } else if (config.model.isNotEmpty()) {
+                if (config.model.isNotEmpty()) {
                     Text(
                         text = "模型: ${config.model}",
                         color = textSecondaryColor,
@@ -285,7 +244,7 @@ fun PetalSavedApiCard(
                 }
 
                 // Base URL
-                if (config.baseUrl.isNotEmpty() && config.provider != ApiProvider.PARTNER) {
+                if (config.baseUrl.isNotEmpty()) {
                     Text(
                         text = "地址: ${config.baseUrl}",
                         color = textSecondaryColor.copy(alpha = 0.7f),
