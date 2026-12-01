@@ -100,6 +100,14 @@ object WorldBookStore {
 
     fun exportJson(): String = json.encodeToString(_entries.value)
 
+    /** 用 JSON 文本替换全部条目（备份恢复用）；格式不对返回 false，原有条目不动。 */
+    fun replaceJson(text: String): Boolean {
+        val parsed = runCatching { json.decodeFromString<List<WorldBookEntry>>(text.trim()) }.getOrNull() ?: return false
+        _entries.value = parsed.map { if (it.id.isBlank()) it.copy(id = newId()) else it }
+        persist()
+        return true
+    }
+
     /** 从 JSON 文本导入；格式不对返回 -1。 */
     fun importJson(text: String): Int {
         val parsed = runCatching { json.decodeFromString<List<WorldBookEntry>>(text.trim()) }.getOrNull() ?: return -1

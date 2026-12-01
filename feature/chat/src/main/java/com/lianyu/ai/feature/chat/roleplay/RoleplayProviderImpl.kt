@@ -70,4 +70,8 @@ class RoleplayProviderImpl(context: Context) : RoleplayProvider {
             rulesText = RoleplayPromptBuilder.rules(s.romanceRatio, s.replyLength)
         )
     }
+
+    override fun exportWorldBookJson(): String = WorldBookStore.exportJson()
+
+    override fun replaceWorldBookJson(json: String): Boolean = WorldBookStore.replaceJson(json)
 }
