@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -73,6 +75,7 @@ class MemoryManager private constructor(
     }
 
     private val store = MemoryStore(context, deviceId)
+    private val backupJson = Json { ignoreUnknownKeys = true; prettyPrint = false }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val embeddingProvider: EmbeddingProvider by lazy { OnnxEmbeddingProvider(context) }
     
@@ -749,6 +752,64 @@ class MemoryManager private constructor(
         longTermIndex.remove(key)
         store.deleteScope(scope, id)
         if (scope == MemoryScope.COMPANION) storyCache.remove(id)
+    }
+
+// ── 备份 ──
+
+    private fun resolveScope(companionId: Long?, groupId: Long?): Pair<MemoryScope, Long>? = when {
+        companionId != null -> MemoryScope.COMPANION to companionId
+        groupId != null -> MemoryScope.GROUP to groupId
+        else -> null
+    }
+
+    /** 备份导出：某个角色/群聊的全部记忆条目（去掉向量）序列化成 JSON；没有记忆返回空串。 */
+    override suspend fun exportMemories(companionId: Long?, groupId: Long?): String = withContext(Dispatchers.IO) {
+        val (scope, id) = resolveScope(companionId, groupId) ?: return@withContext ""
+        val items = getMemories(scope, id).map { it.copy(embedding = null) }
+        if (items.isEmpty()) "" else backupJson.encodeToString(items)
+    }
+
+    /** 备份导入：用备份里的条目替换某个角色/群聊的全部记忆，向量在这里重新计算。 */
+    override suspend fun importMemories(companionId: Long?, groupId: Long?, json: String) {
+        val (scope, id) = resolveScope(companionId, groupId) ?: return
+        val items = runCatching { backupJson.decodeFromString<List<MemoryItem>>(json) }.getOrNull() ?: return
+        val key = scopeKey(scope, id)
+        getLock(scope, id).withLock {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    // deleteAllMemories 会连剧情状态一起删，先取出来，清完再放回去
+                    val story = if (scope == MemoryScope.COMPANION) loadStory(id) else null
+                    deleteAllMemories(scope, id)
+                    if (story != null) {
+                        storyCache[id] = story
+                        store.saveStoryState(scope, id, story)
+                    }
+
+                    val restored = items.map { item ->
+                        item.copy(
+                            scope = scope,
+                            sourceId = id,
+                            embedding = runCatching { embeddingProvider.embed(item.content) }.getOrNull()?.toList()
+                        )
+                    }
+                    val short = restored.filter { it.tier == MemoryTier.SHORT }
+                    val mid = restored.filter { it.tier == MemoryTier.MID }
+                    val long = restored.filter { it.tier == MemoryTier.LONG }
+
+                    if (short.isNotEmpty()) shortTermCache[key] = short.toMutableList()
+                    if (mid.isNotEmpty()) midTermCache[key] = mid.toMutableList()
+                    if (long.isNotEmpty()) {
+                        store.saveTier(scope, id, MemoryTier.LONG, long)
+                        longTermIndex[key] = MemoryIndex().also { index -> long.forEach { index.add(it) } }
+                    }
+                    indexCache[key] = MemoryIndex().also { index -> restored.forEach { index.add(it) } }
+
+                    persistNow(scope, id)
+                    invalidateQueryCache()
+                    _memoriesChanged.tryEmit(key)
+                }
+            }.onFailure { logE("导入记忆失败 scope=$key", it) }
+        }
     }
 
 // ── 剧情状态 ──
