@@ -122,10 +122,10 @@ class MinimaxTtsProvider : TtsProviderInterface, ConfigurableTtsProvider {
     override fun getVoices(): List<TtsVoice> {
         // voice_id 会持续更新，建议以 MiniMax 控制台"音色列表"为准，这里给几个常用预置音色
         return listOf(
-            TtsVoice("female-shaonv", "少女音", "女", "zh-CN", "年轻女声，情感丰富，最贴近AI漫剧女主"),
-            TtsVoice("female-tianmei", "甜美女声", "女", "zh-CN", "甜美可爱"),
-            TtsVoice("female-yujie", "御姐音", "女", "zh-CN", "成熟女声，气场强"),
-            TtsVoice("male-qn-qingse", "青涩青年音", "男", "zh-CN", "少年感男声")
+            TtsVoice("female-shaonv", "少女音", "女", "年轻女声，情感丰富，最贴近AI漫剧女主"),
+            TtsVoice("female-tianmei", "甜美女声", "女", "甜美可爱"),
+            TtsVoice("female-yujie", "御姐音", "女", "成熟女声，气场强"),
+            TtsVoice("male-qn-qingse", "青涩青年音", "男", "少年感男声")
         )
     }
 

@@ -60,7 +60,7 @@ class CrispAsrTtsProvider : TtsProviderInterface {
     }
 
     override fun getVoices(): List<TtsVoice> =
-        listOf(TtsVoice("breeze_default", "Breeze 默认音色", "自定义", "zh-CN", "Breeze TTS 2"))
+        listOf(TtsVoice("breeze_default", "Breeze 默认音色", "自定义", "Breeze TTS 2"))
 
     override suspend fun testConnection(): Boolean = CrispAsrTtsEngine.isLoaded()
 

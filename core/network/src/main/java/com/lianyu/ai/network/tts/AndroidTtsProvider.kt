@@ -75,7 +75,7 @@ class AndroidTtsProvider : TtsProviderInterface {
     }
 
     override fun getVoices(): List<TtsVoice> = listOf(
-        TtsVoice("default", "系统默认语音", "Female", "zh", "使用系统内置TTS引擎")
+        TtsVoice("default", "系统默认语音", "Female", "使用系统内置TTS引擎")
     )
 
     override suspend fun testConnection(): Boolean = true

@@ -104,8 +104,8 @@ class SherpaLocalTtsProvider : TtsProviderInterface, ConfigurableTtsProvider {
         // 返回通用音色列表；具体数量取决于选中模型
         // UI 根据 model.numSpeakers 动态调整 sid
         return listOf(
-            TtsVoice("speaker_0", "默认音色", "自定义", "zh-CN", "sid=0"),
-            TtsVoice("__custom_sid__", "自定义 sid", "自定义", "zh-CN", "在设置页填入 sid")
+            TtsVoice("speaker_0", "默认音色", "自定义", "sid=0"),
+            TtsVoice("__custom_sid__", "自定义 sid", "自定义", "在设置页填入 sid")
         )
     }
 
