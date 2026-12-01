@@ -34,6 +34,4 @@ class UserProfileProviderImpl(context: Context) : UserProfileProvider {
         }
         return { job.cancel() }
     }
-
-    override fun isLoggedIn(): Boolean = true
 }
