@@ -8,7 +8,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.lianyu.ai.common.ApplicationScopeProvider
 import com.lianyu.ai.common.ChatConstants
-import com.lianyu.ai.common.CompanionRole
 
 import com.lianyu.ai.common.RolePromptProvider
 import com.lianyu.ai.common.SecureLog
@@ -530,7 +529,6 @@ class ChatViewModel(
             }
         }.takeLast(2500)
 
-        val role = userRepository?.selectedRole?.value ?: CompanionRole.GIRLFRIEND
         // 角色扮演模式：身份、世界书、状态卡和回复规则换成角色扮演的一套
         val roleplay = ServiceRegistry.get(com.lianyu.ai.domain.RoleplayProvider::class.java)
             ?.getPrompt(companionId, name, historyText + "\n" + lastUserMessage)
@@ -546,7 +544,7 @@ class ChatViewModel(
             appendLine()
             append(roleplay.rulesText)
         } else buildString {
-            appendLine(RolePromptProvider.getIdentityLine(name, role))
+            appendLine(RolePromptProvider.getIdentityLine(name))
             if (personality.isNotBlank()) {
                 appendLine("性格：$personality")
             }
@@ -580,10 +578,10 @@ class ChatViewModel(
             } else {
                 appendLine("6. 禁止使用任何括号。禁止说教。")
             }
-            RolePromptProvider.getLocalModelRoleLines(role).forEachIndexed { index, line ->
+            RolePromptProvider.getLocalModelRoleLines().forEachIndexed { index, line ->
                 appendLine("${7 + index}. $line")
             }
-            appendLine("${7 + RolePromptProvider.getLocalModelRoleLines(role).size}. 情绪顺着上下文走，不要突然换情绪。")
+            appendLine("${7 + RolePromptProvider.getLocalModelRoleLines().size}. 情绪顺着上下文走，不要突然换情绪。")
             if (stickerProbability > 0) {
                 val stickers = stickerManager.getAllStickers().take(10).mapNotNull {
                     it.description?.takeIf { d -> d.isNotBlank() && d.length <= 20 } ?: it.name.takeIf { n -> n.isNotBlank() && n.length <= 20 }
@@ -595,7 +593,7 @@ class ChatViewModel(
                         stickerProbability >= 20 -> "偶尔发"
                         else -> "很少发"
                     }
-                    appendLine("${8 + RolePromptProvider.getLocalModelRoleLines(role).size}. 表情包：你${probText}表情包，格式为[名称]，可用：${stickers.joinToString(" ") { "[$it]" }}")
+                    appendLine("${8 + RolePromptProvider.getLocalModelRoleLines().size}. 表情包：你${probText}表情包，格式为[名称]，可用：${stickers.joinToString(" ") { "[$it]" }}")
                 }
             }
             appendLine("\n记住：你不是AI，你是活人。直接回复内容，不要输出思考过程。")
@@ -797,12 +795,10 @@ class ChatViewModel(
                     generateWithLocalModel(companion, history, stickerProbability, ntpTimeEnabled)
                 } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
             } else {
-                // 工具调用循环：最多 3 轮，防死循环
-                val tools = com.lianyu.ai.domain.ToolRegistry.all()
                 val historyForAi = history.toAiChatMessages()
                 val companionInfo = companion.toAiCompanionInfo()
                 runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS * 3) {
-                    executeWithToolLoop(companionInfo, historyForAi, stickerProbability, ntpTimeEnabled, tools)
+                    aiService.sendMessage(companionInfo, historyForAi, stickerProbability, ntpTimeEnabled)
                 } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
             }
 
@@ -855,9 +851,6 @@ class ChatViewModel(
         }
     }
 
-    // [P2-7] 工具调用循环抽取为独立类 AiToolLoopRunner，主类保留委托存根
-    private val toolLoopRunner = AiToolLoopRunner(aiService)
-
     // [P2-8] 回复落地处理器抽取为独立类 AiResponseFinalizer，主类保留委托存根
     private val responseFinalizer = AiResponseFinalizer(
         companionId = companionId,
@@ -879,21 +872,6 @@ class ChatViewModel(
         // 注入 companionInfoProvider，让 Finalizer 能取到当前 companion 数据用于追问
         companionInfoProvider = { _companionData.value?.toAiCompanionInfo() }
     }
-
-    /**
-     * 工具调用执行循环（委托存根，转发至 [toolLoopRunner]）。
-     *
-     * @see AiToolLoopRunner.executeWithToolLoop
-     */
-    private suspend fun executeWithToolLoop(
-        companionInfo: com.lianyu.ai.domain.AiCompanionInfo,
-        history: List<com.lianyu.ai.domain.AiChatMessage>,
-        stickerProbability: Int,
-        ntpTimeEnabled: Boolean,
-        tools: List<com.lianyu.ai.domain.AiTool>,
-        maxRounds: Int = 3
-    ): com.lianyu.ai.domain.AiResponse =
-        toolLoopRunner.executeWithToolLoop(companionInfo, history, stickerProbability, ntpTimeEnabled, tools, maxRounds)
 
     fun clearChatHistory() {
         viewModelScope.launch(Dispatchers.IO) {
