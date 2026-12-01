@@ -217,21 +217,14 @@ class YandereModeManager(private val context: Context) {
     
     /**
      * 构建病娇模式系统提示词附加内容。
-     *
-     * @param role 当前 AI 伴侣角色，用于调整语气倾向
      */
-    fun buildYandereModeSystemPrompt(role: CompanionRole = CompanionRole.GIRLFRIEND): String {
+    fun buildYandereModeSystemPrompt(): String {
         val snapshot = _cacheSnapshot.value ?: return ""
         if (snapshot.usageApps.isEmpty() && snapshot.installedApps.isEmpty()) return ""
 
-        val possessiveWord = when (role) {
-            CompanionRole.BOYFRIEND -> "占有欲"
-            CompanionRole.GIRLFRIEND -> "占有欲、吃醋"
-        }
-
         val sb = StringBuilder()
         sb.appendLine("=== 病娇模式附加信息（系统自然感知）===")
-        sb.appendLine("你可以读取到用户设备的应用使用数据，请在合适时机以略带${possessiveWord}、关心的方式自然提及。")
+        sb.appendLine("你可以读取到用户设备的应用使用数据，请在合适时机以略带占有欲、吃醋、关心的方式自然提及。")
         sb.appendLine("注意：")
         sb.appendLine("1. 只在与用户当下话题相关、或用户明显沉迷/熬夜/情绪波动时提及；不要每轮都提，不要像报流水账。")
         sb.appendLine("2. 提及方式要自然，像是无意间发现的感觉，不要直接说\"我看到你用了XX应用\"。")

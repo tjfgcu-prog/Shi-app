@@ -34,8 +34,4 @@ object TimeoutBudgets {
 
     
 
-    // === AI 工具调用 (MCP / JSON-RPC over Streamable HTTP) ===
-    const val MCP_READ_MS = 30_000L          // MCP 读取超时（普通 JSON 响应）
-    
-    
 }

@@ -60,20 +60,6 @@ object SecureLog {
     }
 
     /**
-     * CRITICAL: 仅在发生严重错误时调用，release 也输出
-     * 🔒 SecurityConstants.Level.MEDIUM: 使用 android.util.Log 而非 System.err
-     *    System.err.println 在 ProGuard 剥离后仍存在，且可能泄露到 logcat。
-     *    改用 Log.wtf() (What a Terrible Failure) — Android 原生严重错误级别。
-     */
-    @JvmStatic
-    fun critical(msg: String) {
-        // Log.wtf is always visible in logcat, even in release builds
-        // But does NOT route to stderr — stays within Android's log buffer
-        Log.wtf(TAG, "[CRITICAL] $msg")
-        AppLog.fatal("CRITICAL", msg)
-    }
-
-    /**
      * SECURITY: 安全相关日志，release 中完全静默
      */
     @JvmStatic

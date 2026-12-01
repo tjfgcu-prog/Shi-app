@@ -98,7 +98,7 @@ class AppSettingsStore(context: Context) {
         fun resolveVisionModel(visionModelSetting: String, providerName: String): String {
             if (visionModelSetting != VISION_AUTO) return visionModelSetting
             return when (providerName.lowercase()) {
-                "openai", "partner" -> VISION_GPT4O
+                "openai" -> VISION_GPT4O
                 "anthropic" -> VISION_CLAUDE_SONNET
                 "gemini", "google" -> VISION_GEMINI_PRO
                 "deepseek" -> VISION_DEEPSEEK_VL
