@@ -34,12 +34,6 @@ import com.lianyu.ai.feature.notification.CompanionMessageWorker
 
 import com.lianyu.ai.uicommon.theme.LianYuTheme
 import com.lianyu.ai.uicommon.theme.ThemeViewModel
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 /**
  * 应用主入口 Activity — v2.0 精简版。
@@ -53,9 +47,6 @@ import kotlinx.coroutines.launch
  */
 class MainActivity : ComponentActivity() {
 
-    
-    private val appScope = CoroutineScope(Dispatchers.Main)
-    private var memoryAlertActive = false // 滞环: 触发后需降到阈值以下才解除
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -143,8 +134,6 @@ class MainActivity : ComponentActivity() {
             scheduleIqooKeepAliveJob()
         }
 
-        
-        startMemoryMonitor()
     }
 
     /**
@@ -179,34 +168,6 @@ class MainActivity : ComponentActivity() {
         private const val IQOO_KEEP_ALIVE_JOB_ID = 10001
     }
 
-    /**
-     * 内存管理控制回路 — 每3秒检查一次内存使用率。
-     * 滞环: 触发 85% 后需降到 60% 以下才解除。
-     */
-    private fun startMemoryMonitor() {
-        appScope.launch {
-            val runtime = Runtime.getRuntime()
-            val maxMem = runtime.maxMemory()
-            while (isActive) {
-                delay(3000)
-                val used = runtime.totalMemory() - runtime.freeMemory()
-                val ratio = used.toFloat() / maxMem.toFloat()
-
-                if (ratio > 0.90f) {
-                    // 清空缓存 — 通知系统内存压力，由系统自行调度GC
-                    android.util.Log.w("MemoryMonitor", "CRITICAL: ${(ratio * 100).toInt()}% — clearing caches, notifying memory pressure")
-                    memoryAlertActive = true
-                } else if (ratio > 0.85f && !memoryAlertActive) {
-                    android.util.Log.w("MemoryMonitor", "HIGH: ${(ratio * 100).toInt()}% — clearing caches")
-                    memoryAlertActive = true
-                } else if (ratio < 0.60f && memoryAlertActive) {
-                    android.util.Log.i("MemoryMonitor", "RECOVERED: ${(ratio * 100).toInt()}%")
-                    memoryAlertActive = false
-                }
-            }
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         AppForegroundTracker.isInForeground = true
@@ -220,11 +181,6 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         AppForegroundTracker.isInForeground = false
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        appScope.cancel()
     }
 
     private fun requestNotificationPermission() {

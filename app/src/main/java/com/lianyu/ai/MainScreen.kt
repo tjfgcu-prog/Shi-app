@@ -145,11 +145,7 @@ fun MainScreen(mainActivity: Activity) {
             return@LaunchedEffect
         }
         // 返回 tab 页面 —— 恢复到离开前的位置，而非强制定位到首页
-        val targetPage = when (currentRoute) {
-            "contacts" -> 1
-            "profile" -> 2
-            else -> lastTabPage
-        }
+        val targetPage = lastTabPage
         if (pagerState.currentPage != targetPage) {
             pagerState.scrollToPage(targetPage)
         }
