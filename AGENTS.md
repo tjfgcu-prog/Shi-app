@@ -4,7 +4,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## Project Overview
 
-LianYu (恋语) is an Android AI companion app built with Kotlin and Jetpack Compose. It uses a **feature-based modular architecture** with 16 Gradle modules: 1 `:app` entry, 9 `feature:*` modules, 6 `core:*` modules, and 1 `:shell` JVM test module.
+LianYu (恋语) is an Android AI companion app built with Kotlin and Jetpack Compose. It uses a **feature-based modular architecture** with 15 Gradle modules: 1 `:app` entry, 9 `feature:*` modules, and 5 `core:*` modules.
 
 ## Build Commands
 
@@ -30,10 +30,8 @@ Gradle wrapper uses a Tencent mirror (`mirrors.cloud.tencent.com/gradle/gradle-9
 
 ```
 :app
-  └─→ feature:* (chat, companion, groupchat, localmodel, memory, notification, profile, settings)
-        └─→ core:* (common, database, domain, network, security, ui-common)
-
-:shell  (JVM test module, isolated — not part of Android build)
+  └─→ feature:* (backup, chat, companion, groupchat, localmodel, memory, notification, profile, settings)
+        └─→ core:* (common, database, domain, network, ui-common)
 ```
 
 **Critical rules:**
@@ -43,59 +41,49 @@ Gradle wrapper uses a Tencent mirror (`mirrors.cloud.tencent.com/gradle/gradle-9
 - `core:domain` has zero dependencies — it defines only interfaces and data classes.
 - `core:network` depends on `core:database` (reads API config).
 - `core:ui-common` depends on `core:common`.
-- `core:security` depends on `core:common`.
 
 ### Adding a New Module
 
 1. Create module directory under `core/` or `feature/` with `build.gradle.kts`.
 2. **Register it** in `settings.gradle.kts` (`include(":feature:newfeature")`).
 3. **Add dependency** in `app/build.gradle.kts`.
-4. **Add navigation route** in `app/src/main/java/com/lianyu/ai/MainActivity.kt`.
+4. **Add navigation route** in `app/src/main/java/com/lianyu/ai/MainRoute.kt` and `MainScreen.kt`.
 
 ### Navigation Routes
 
-All routes are registered in `MainActivity.kt`. Current routes include:
-- `home`, `contacts`, `profile`
-- `chat/{companionId}` (Long)
-- `group_chat/{groupId}` (Long)
+Routes are defined in `MainRoute.kt` and registered in `MainScreen.kt`. Current routes include:
+- `home`
+- `chat/{companionId}`, `chat_detail/{companionId}` (Long)
+- `group_chat/{groupId}`, `group_detail/{groupId}` (Long)
 - `create`, `edit/{companionId}` (Long), `create_group`
-- `settings`, `memory`, `theme`, `language`, `check_update`, `frame_rate`, `about`, `agreement_view`
+- `roleplay_companions`, `roleplay_settings/{companionId}`, `world_book/{companionId}` (Long)
+- `settings`, `general_settings`, `tts_settings`, `thread_settings`, `token_usage`, `live_log`, `theme`, `frame_rate`, `yandere_mode`, `data_backup`
+- `memory`, `context_memory`, `self_profile`, `companion_self_profile/{companionId}` (Long)
 
 Pass arguments via navigation path parameters, not global state.
 
 ## Key Technical Details
 
-### Open-source Security Stub (`core:security`)
-
-- The public edition keeps only minimal Kotlin compatibility stubs.
-- Private NDK/VMP/shell/anti-debug implementations are intentionally not included.
-- Downstream forks may replace the stubs with their own security implementation.
-
 ### Database (`core:database`)
 
-- Room database, **current version 19**.
-- Entities include: `Companion`, `ChatMessage`, `ChatGroup`, `GroupMessage`, `MemoryEntry`, `ApiConfig`, `KeywordEntity`, `TokenUsage`, `QuizQuestionEntity`.
+- Room database, **current version 21**.
+- Entities: `CompanionEntity`, `ChatMessage`, `ChatGroup`, `GroupMessage`, `ApiConfig`, `TokenUsage`.
+- Long-term memory is not in Room: `feature:memory` (`MemoryStore`) keeps it as files.
 
 ### Cross-Feature Communication (`core:domain`)
 
-- Shared interfaces (`LocalModelProvider`, `UserProfileProvider`, `CompanionProvider`) — consumed by feature modules.
-- `ServiceRegistry` in `app/LianYuApplication.kt` binds implementations, eliminating feature→feature dependencies.
+- Shared interfaces (`AiServiceProvider`, `CompanionProvider`, `LocalModelProvider`, `MemoryProvider`, `RoleplayProvider`, `UserProfileProvider`) — consumed by feature modules.
+- `ServiceRegistry` (in `core:domain`) is populated by `LianYuApplication.registerServiceProviders`, eliminating feature→feature dependencies.
 
 ### Network (`core:network`)
 
-- `AiService.kt` — AI dialogue gateway supporting OpenAI, DeepSeek, Codex, Gemini, DashScope, local model.
+- `AiService.kt` — AI dialogue gateway for the providers in `ApiProvider` (OpenAI, Claude, Gemini, DeepSeek, DashScope, Kimi, Xiaomi MiMo, Zhipu, SiliconFlow, OpenRouter, Groq, iFlytek, and a CUSTOM OpenAI-compatible endpoint).
 - `TlsConfig.kt` — 仅允许 TLS 1.2/1.3，禁止明文 HTTP。
 
 ### Local AI Model (`feature:localmodel`)
 
-- Uses **LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android:0.11.0`) for on-device inference with Gemma 4 E2B.
-- `LocalAiService` is a singleton with reference counting (`acquire()` / `close()`) because the native `Engine` is expensive to initialize.
-- `AndroidManifest.xml` declares two optional native libraries required by LiteRT-LM:
-  ```xml
-  <uses-native-library android:name="libvndksupport.so" android:required="false" />
-  <uses-native-library android:name="libOpenCL.so" android:required="false" />
-  ```
-- `LocalModelManager` handles downloading the model via `DownloadManager`, SHA-256 validation, and activation state persistence via DataStore.
+- Runs GGUF models on-device through llama.cpp (`io.github.ljcamargo:llamacpp-kotlin`).
+- `LocalModelProviderImpl` implements `LocalModelProvider` and is bound in `ServiceRegistry`; `GgufLocalModel` and `LlamaBackend` wrap the inference engine.
 
 ### UI (`core:ui-common`)
 
@@ -111,9 +99,9 @@ Pass arguments via navigation path parameters, not global state.
 
 ## Environment & Tooling
 
-- **compileSdk = 35**, **minSdk = 26**, **targetSdk = 35**
+- **compileSdk = 36**, **minSdk = 26**, **targetSdk = 35**
 - **Kotlin**: 2.2.10 (JVM toolchain 17)
-- **JDK**: 17 (project points to `D:\\and studio\\jbr` on Windows)
+- **JDK**: 17
 - **AGP**: 9.2.1
 - **Gradle**: 9.4.1
 - Release signing config expects `release.keystore` in the project root and environment variables `LIANYU_STORE_PASSWORD` / `LIANYU_KEY_PASSWORD`.
@@ -125,7 +113,6 @@ The following environment configurations are **owned by the repository and must 
 
 | Configuration | File | Rule |
 |---------------|------|------|
-| JDK path | `gradle.properties` (`org.gradle.java.home`) | Fixed to the project-provided JDK (`D:\and studio\jbr` on Windows). Do not point to system JDK or other installations. |
 | Gradle version | `gradle/wrapper/gradle-wrapper.properties` | Locked to the specified version. Do not upgrade or downgrade. |
 | Dependency versions | `gradle/libs.versions.toml` | Centralized version catalog only. Hardcoding versions in module `build.gradle.kts` files is prohibited. |
 | Maven mirrors | `settings.gradle.kts` | Use the configured Alibaba Cloud / Tencent mirrors. Do not change repositories. |
@@ -135,5 +122,4 @@ If a build fails due to environment issues, report it rather than modifying thes
 ## Development Notes
 
 - When modifying `core:*` modules, expect cascading rebuilds across all dependent feature modules. Use `./gradlew clean` for large changes.
-- If the app crashes on startup with a linker error, verify NDK installation and that `core:security` compiled successfully.
-- `ContentFilter` regex patterns in `core:common` are a security baseline — changes should be reviewed carefully.
+- If the app crashes on startup with a linker error, verify the native libraries in `app/src/main/jniLibs` (built by CI, arm64-v8a only).
