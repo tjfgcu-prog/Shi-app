@@ -265,8 +265,7 @@ class CompanionMessageWorker(
 
         /**
          * 后续调度：固定每 [ChatConstants.PROACTIVE_CHECK_INTERVAL_MINUTES] 分钟检查一次。
-         * 是否真正发送由 doWork() 内的"是否正在聊天"+"70% 概率"两条规则决定，
-         * 不再支持用户自定义间隔。
+         * 是否真正发送由 doWork() 内的"是否正在聊天"+"70% 概率"两条规则决定。
          */
         private fun scheduleNext(context: Context) {
             enqueue(context, ChatConstants.PROACTIVE_CHECK_INTERVAL_MINUTES)
