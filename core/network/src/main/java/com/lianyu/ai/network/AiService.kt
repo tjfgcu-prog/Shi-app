@@ -639,8 +639,7 @@ class AiService(context: Context) : AiServiceProvider {
     }
 
     private suspend fun queryBalanceInternal(config: ApiConfig): Result<BalanceInfo> {
-        val keysToTry = config.getUserApiKeys().takeIf { it.isNotEmpty() }
-            ?: config.getAllApiKeys()
+        val keysToTry = config.getAllApiKeys()
 
         if (keysToTry.isEmpty()) return Result.failure(Exception("API Key 未配置"))
 

@@ -13,7 +13,6 @@ import java.util.Calendar
  */
 object AiPromptBuilder {
 
-    // === private fun buildProactiveTimeContext(): String { ===
     internal fun buildProactiveTimeContext(): String {
         val calendar = java.util.Calendar.getInstance()
         val hour = calendar.get(java.util.Calendar.HOUR_OF_DAY)
@@ -83,7 +82,6 @@ object AiPromptBuilder {
         }
     }
 
-    // === private fun buildProactiveContext(recentMessages: List<ChatMessage>, companion: CompanionModel): String { ===
     internal fun buildProactiveContext(recentMessages: List<ChatMessage>, companion: CompanionModel): String {
         if (recentMessages.isEmpty()) {
             return "（你们还没有聊过天，发送一条自然的开场消息）"
@@ -169,7 +167,6 @@ object AiPromptBuilder {
         return sb.toString()
     }
 
-    // === fun shouldProactivelyMessage(companion: CompanionModel, recentMessages: List<ChatMessage>): Boolean { ===
     fun shouldProactivelyMessage(companion: CompanionModel, recentMessages: List<ChatMessage>): Boolean {
         if (recentMessages.isEmpty()) return true
 
@@ -205,7 +202,6 @@ object AiPromptBuilder {
         return true
     }
 
-    // === private fun extractDirectReply(text: String): String { ===
     internal fun extractDirectReply(text: String): String {
         val trimmed = text.trim()
 
@@ -239,7 +235,6 @@ object AiPromptBuilder {
         return if (filtered.isNotEmpty()) filtered.joinToString("。") else trimmed
     }
 
-    // === private fun applyPersonaPostProcessing(response: String, recentMessages: List<ChatMessage>): String { ===
     internal fun applyPersonaPostProcessing(response: String, recentMessages: List<ChatMessage>): String {
         var cleaned = response
             .replace(Regex("(?is)<think[^>]*>[\\s\\S]*?</think\\s*>"), "")
@@ -290,7 +285,6 @@ object AiPromptBuilder {
 
     
 
-    // === private fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false): String { ===
         internal fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, ntpTimeEnabled: Boolean = false, storyContext: String = "", userProfileText: String = ""): String {
         val persona = extractPersona(companion)
 
@@ -335,7 +329,6 @@ object AiPromptBuilder {
         return basePrompt + userProfileSection + memorySection + storySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled)
     }
 
-    // === private fun extractPersona(companion: CompanionModel): String { ===
     internal fun extractPersona(companion: CompanionModel): String {
         val raw = companion.personality.trim()
         if (raw.length < 20) {
@@ -365,7 +358,6 @@ object AiPromptBuilder {
         }
     }
 
-    // === private fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false): String { ===
     internal fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false): String {
         val punctuationRule = if (!speakingStyle.isNullOrBlank()) {
             "每句话结尾必须用标点符号（。！？～…），句子之间也用标点连接，绝对不要用空格代替标点。"
@@ -430,7 +422,6 @@ ${innerThoughtExamples}${RolePromptProvider.getExamples()}
 你是$persona，一个有真实情绪的活人。记住：你不是AI，你是活人。${if (innerThoughtEnabled) "重要：你的每条回复都必须包含括号内的心理活动描写，这是你表达真实情感的方式。" else ""}""".trimIndent()
     }
 
-    // === private fun buildProactiveSystemPrompt(companion: CompanionModel, memoryContext: String = "", settings: ProactiveMessageSettings? = null): String { ===
     internal fun buildProactiveSystemPrompt(
         companion: CompanionModel,
         memoryContext: String = "",

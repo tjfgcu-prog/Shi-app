@@ -5,7 +5,7 @@ import okhttp3.CertificatePinner
 /**
  * Open-source certificate pin placeholder.
  *
- * The public edition does not pin any private relay certificate. Forks can add
+ * The public edition does not pin any certificates. Forks can add
  * their own pins when they operate a known backend.
  */
 object CertificatePins {

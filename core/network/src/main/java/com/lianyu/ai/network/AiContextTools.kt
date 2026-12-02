@@ -19,7 +19,6 @@ object AiContextTools {
         val compressedCount: Int
     )
 
-    // === private fun formatTimeAgo(nowMs: Long, timestampMs: Long): String { ===
     internal fun formatTimeAgo(nowMs: Long, timestampMs: Long): String {
         val diffSeconds = (nowMs - timestampMs) / 1000L
         return when {
@@ -37,7 +36,6 @@ object AiContextTools {
         }
     }
 
-    // === private fun formatCurrentTime(): String { ===
     internal fun formatCurrentTime(): String {
         val cal = java.util.Calendar.getInstance()
         val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
@@ -53,7 +51,6 @@ object AiContextTools {
         return "$weekdayName ${String.format("%02d", hour)}:${String.format("%02d", min)}:${String.format("%02d", sec)}"
     }
 
-    // === private fun formatGapDuration(ms: Long): String { ===
     internal fun formatGapDuration(ms: Long): String {
         val totalSeconds = ms / 1000L
         val days = totalSeconds / 86400
@@ -68,7 +65,6 @@ object AiContextTools {
         }
     }
 
-    // === private fun buildCurrentTimeContext(): String { ===
     fun buildCurrentTimeContext(ntpTimeEnabled: Boolean = false): String {
         val zone = TimeZone.getDefault()
         val formatter = SimpleDateFormat("yyyy年MM月dd日 EEEE HH:mm:ss", Locale.CHINA).apply {
@@ -80,7 +76,6 @@ object AiContextTools {
         return "当前精确时间：$now（${zone.id}，$source）。如果用户问今天、现在、几点几分几秒、星期几、多久、刚才、明天等时间相关问题，必须以这个精确时间为准，不要猜测或编造。"
     }
 
-    // === private fun compressContext( ===
     internal fun compressContext(
         history: List<ChatMessage>,
         contextLimit: Int,
@@ -102,7 +97,6 @@ object AiContextTools {
         return CompressedContext(summary, recentMessages, oldMessages.size)
     }
 
-    // === private fun extractMemoryKeywords(memoryContext: String): Set<String> { ===
     internal fun extractMemoryKeywords(memoryContext: String): Set<String> {
         if (memoryContext.isBlank()) return emptySet()
         val keywords = mutableSetOf<String>()
@@ -123,7 +117,6 @@ object AiContextTools {
         return keywords.filter { it.length >= 2 }.take(50).toSet()
     }
 
-    // === private fun buildLocalSummary( ===
     internal fun buildLocalSummary(
         messages: List<ChatMessage>,
         companionNameMap: Map<Long, String> = emptyMap(),
