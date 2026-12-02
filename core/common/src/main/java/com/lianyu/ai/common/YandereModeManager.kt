@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit
  * 病娇模式管理器
  *
  * 负责在本地收集应用使用数据、缓存管理，并为 AI 系统提示词提供病娇模式附加数据。
- * 所有数据仅在设备本地处理和缓存，不会上传到任何服务器。
+ * 采集和缓存都只在设备本地进行；但生成追问消息时，摘要（已安装应用总数、今天使用最多的前 5 个应用及时长）
+ * 会写进系统提示词——使用云端 API 时随请求发给对应的 AI 厂商，只有没启用 API、改用本地模型时才不出设备。
  */
 class YandereModeManager(private val context: Context) {
 

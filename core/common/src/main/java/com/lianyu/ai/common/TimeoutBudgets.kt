@@ -22,16 +22,12 @@ object TimeoutBudgets {
     const val STORY_SUMMARY_API_MS = 60_000L        // 剧情摘要（云端模型）
     
     const val CHAT_VM_BATCH_WINDOW_MS = 2_500L      // ChatViewModel 批量合并窗口
-    
+
     const val API_CONFIG_WAIT_MS = 1_500L      // 冷启动等待 API 配置加载（竞态窗口）
-    
 
     // === HTTP 客户端通用超时（OkHttp connectTimeout/readTimeout/writeTimeout/pingInterval） ===
     const val HTTP_CONNECT_MS = 10_000L        // TCP 连接建立
     const val HTTP_READ_MS = 30_000L           // 读响应（对齐 API_CHAT_MS 的 2x）
     const val HTTP_WRITE_MS = 10_000L          // 写请求体
     const val HTTP_PING_MS = 30_000L           // HTTP/2 ping 间隔（保活）
-
-    
-
 }
