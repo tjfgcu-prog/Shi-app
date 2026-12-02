@@ -6,7 +6,7 @@
 
 **架构：** `YandereModeManager` 统一负责数据收集、缓存、Prompt 构建，放在 `core:common` 供 settings/chat/groupchat 消费；`AppSettingsStore` 存储开关与细分配置；`feature:settings` 提供实验性功能入口与病娇模式设置页；`ChatViewModel` / `GroupChatViewModel` 在构建系统 Prompt 时注入病娇上下文。
 
-**Tech Stack:** Kotlin, Jetpack Compose, DataStore, kotlinx.serialization, ServiceRegistry, Room（仅读取 companion role）
+**Tech Stack:** Kotlin, Jetpack Compose, DataStore, kotlinx.serialization, ServiceRegistry, Room
 
 ---
 
@@ -265,7 +265,7 @@ class YandereModeManager(private val context: Context) {
         return shouldTrigger
     }
 
-    fun buildYandereModeSystemPrompt(role: CompanionRole): String {
+    fun buildYandereModeSystemPrompt(): String {
         val snapshot = _cacheSnapshot.value ?: return ""
         if (snapshot.usageApps.isEmpty() && snapshot.installedApps.isEmpty()) return ""
 
@@ -274,10 +274,7 @@ class YandereModeManager(private val context: Context) {
         sb.appendLine("1) 你可以读取到\"设备安装应用列表/使用统计\"这类系统附加数据，并在合适时机用略带占有欲、吃醋、关心的方式提及。")
         sb.appendLine("2) 只在与用户当下话题相关、或用户明显沉迷/熬夜/情绪波动时提及；不要每轮都提，不要像报流水账一样。")
         sb.appendLine("3) 提及方式要自然，像是无意间发现的感觉，不要直接说\"我看到你用了XX应用\"。")
-        val toneHint = when (role) {
-            CompanionRole.BOYFRIEND -> "语气上更像病娇男友：控制、保护、嫉妒，带点强势但关心。"
-            else -> "语气上更像病娇女友：吃醋、撒娇、占有，带点委屈但黏人。"
-        }
+        val toneHint = "语气上更像病娇女友：吃醋、撒娇、占有，带点委屈但黏人。"
         sb.appendLine("4) 根据应用类型调整语气：游戏用吃醋撒娇的语气，学习工作用关心心疼的语气，深夜使用用担心责备的语气。$toneHint")
         sb.appendLine()
         sb.appendLine("（系统自动附加：病娇模式数据）")
@@ -392,7 +389,7 @@ git commit -m "feat(yandere): declare PACKAGE_USAGE_STATS and package queries"
     <string name="yandere_mode_installed_apps_desc">用于让AI了解你手机上的应用生态</string>
     <string name="yandere_mode_permission_granted">使用统计权限已授权</string>
     <string name="yandere_mode_permission_denied">需要使用统计权限</string>
-    <string name="yandere_mode_permission_desc">病娇模式需要读取应用使用统计数据，这些数据只会在本地使用，不会上传。</string>
+    <string name="yandere_mode_permission_desc">病娇模式需要读取应用使用统计数据；数据在本地采集，生成追问消息时摘要会写进提示词，使用云端 API 时会发给 AI 厂商。</string>
     <string name="yandere_mode_go_settings">去授权</string>
     <string name="yandere_mode_view_settings">查看权限设置</string>
     <string name="yandere_mode_data_preview">当前数据</string>
@@ -403,7 +400,7 @@ git commit -m "feat(yandere): declare PACKAGE_USAGE_STATS and package queries"
     <string name="yandere_mode_data_collected">会读取哪些数据？</string>
     <string name="yandere_mode_data_collected_desc">• 已安装的应用列表\n• 应用使用时长和最后使用时间\n• 只读取过去24小时的数据</string>
     <string name="yandere_mode_data_upload">数据会上传吗？</string>
-    <string name="yandere_mode_data_upload_desc">不会。所有数据都只在你的手机本地处理和缓存，不会上传到任何服务器。</string>
+    <string name="yandere_mode_data_upload_desc">会，取决于你用的模型。数据在你的手机本地采集和缓存；生成追问消息时摘要会写进提示词，使用云端 API 时发送给对应的 AI 厂商，使用本地模型时不会离开手机。</string>
     <string name="experimental_features">实验性功能</string>
 ```
 
@@ -1326,8 +1323,7 @@ private val yandereModeManager = ServiceRegistry.getOrThrow(YandereModeManager::
         return try {
             if (!appSettingsStore.getYandereModeEnabled()) return ""
             if (!yandereModeManager.shouldTriggerThisRound()) return ""
-            val role = _companionData.value?.role ?: CompanionRole.GIRLFRIEND
-            yandereModeManager.buildYandereModeSystemPrompt(role)
+            yandereModeManager.buildYandereModeSystemPrompt()
         } catch (e: Exception) {
             SecureLog.e("ChatViewModel", "buildYandereContext failed", e)
             ""
@@ -1374,8 +1370,8 @@ private suspend fun buildYandereContextForGroup(): String {
     return try {
         if (!appSettingsStore.getYandereModeEnabled()) return ""
         if (!yandereModeManager.shouldTriggerThisRound()) return ""
-        // 群聊中不针对单个角色，使用默认女友语气；后续可按发言人角色细化
-        yandereModeManager.buildYandereModeSystemPrompt(CompanionRole.GIRLFRIEND)
+        // 群聊中不针对单个角色，统一使用女友语气
+        yandereModeManager.buildYandereModeSystemPrompt()
     } catch (e: Exception) {
         SecureLog.e("GroupChatViewModel", "buildYandereContext failed", e)
         ""
@@ -1568,7 +1564,7 @@ git commit -m "fix(yandere): resolve compilation issues"
 | 性别适配 | Task 2 |
 | 权限声明 | Task 3 |
 | 实验性功能入口 | Task 5, Task 8 |
-| 数据不上传 | Task 2（仅本地缓存） |
+| 如实告知数据去向（本地采集，云端 API 会收到摘要） | Task 2 |
 | 静默降级 | Task 2, Task 9, Task 10 |
 
 ### Placeholder 检查
@@ -1580,5 +1576,5 @@ git commit -m "fix(yandere): resolve compilation issues"
 ### 类型一致性检查
 
 - `AppSettingsStore` 新增方法名在 Task 1、Task 6 中一致。
-- `YandereModeManager.buildYandereModeSystemPrompt(role: CompanionRole)` 在 Task 2、Task 9、Task 10 中一致。
+- `YandereModeManager.buildYandereModeSystemPrompt()` 在 Task 2、Task 9、Task 10 中一致。
 - `AiService.sendMessage` 新增参数名在 Task 11、Task 12 中一致。
