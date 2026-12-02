@@ -47,7 +47,6 @@ import com.lianyu.ai.uicommon.theme.ThemeViewModel
  */
 class MainActivity : ComponentActivity() {
 
-
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -133,7 +132,6 @@ class MainActivity : ComponentActivity() {
         if (RomUtils.isVivo) {
             scheduleIqooKeepAliveJob()
         }
-
     }
 
     /**

@@ -44,8 +44,6 @@ import java.util.Locale
 
 class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Configuration.Provider {
 
-    
-
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .memoryCache {
             MemoryCache.Builder(this).maxSizeBytes(128 * 1024 * 1024).build()
@@ -170,15 +168,6 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
         }
     }
 
-    override fun onTerminate() {
-        bgScope.launch {
-            AppDatabase.shutdown()
-            ChatBackgroundCache.clear()
-        }
-        ServiceRegistry.clear()
-        super.onTerminate()
-    }
-
     companion object {
         lateinit var instance: LianYuApplication
             private set
@@ -200,7 +189,7 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
             bgScope.launch { seedDefaultCompanion(app) }
 
             bgScope.launch { preloadBackground(app) }
-            bgScope.launch { initPush(app) }
+            bgScope.launch { initNotificationChannel(app) }
             
             bgScope.launch { autoBackupDatabase(app) }
 
@@ -228,11 +217,9 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
             DefaultCompanionSeeder.seedIfNeeded(app)
         }
 
-        private fun initPush(app: Application) {
-    NotificationHelper.createNotificationChannel(app)
+        private fun initNotificationChannel(app: Application) {
+            NotificationHelper.createNotificationChannel(app)
         }
-
-        
 
         private fun autoBackupDatabase(app: Application) {
             // [M6 FIX] 备份涉及文件 IO，已从 AppDatabase.buildDatabase 主路径移除，
@@ -243,7 +230,7 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
 
         private fun registerServiceProviders(app: Application) {
             // ── Repository 单例注册 ──
-            // 统一 Repository 获取方式，供 QQ Bot 等跨模块消费者通过 ServiceRegistry 获取。
+            // 统一 Repository 获取方式，供跨模块消费者通过 ServiceRegistry 获取。
             ServiceRegistry.registerSingleton(CompanionRepository::class.java) {
                 CompanionRepository(AppDatabase.getDatabase(app).companionDao())
             }
