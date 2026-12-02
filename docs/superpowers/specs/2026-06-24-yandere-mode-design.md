@@ -9,9 +9,9 @@
 ## 1. 功能定位
 
 - **全局开关**，默认关闭。
-- 开启后，所有 AI 伴侣（女友/男友）在**单聊与群聊**中均可能表现病娇语气。
+- 开启后，所有 AI 伴侣在**单聊与群聊**中均可能表现病娇语气。
 - 病娇语气通过读取用户手机的**应用使用统计**与**已安装应用列表**，以自然口吻融入对话。
-- 所有数据仅本地处理，不上传服务器。
+- 数据在设备本地采集和缓存；生成追问消息时，摘要（已安装应用总数 + 今天使用最多的前 5 个应用及时长）会写进提示词，使用云端 API 时发送给对应的 AI 厂商，使用本地模型时不出设备。
 
 ---
 
@@ -75,12 +75,9 @@
   3. 微信 - 使用了 55 分钟
 ```
 
-### 5.3 性别适配
+### 5.3 语气倾向
 
-| 角色 | 语气倾向 | 示例 |
-|------|----------|------|
-| AI 女友 | 吃醋、撒娇、占有 | "又在玩游戏了…就不能多陪陪我吗？" |
-| AI 男友 | 控制、保护、嫉妒 | "又刷到这么晚？下次我要没收你手机了。" |
+统一使用女友语气：吃醋、撒娇、占有。示例："又在玩游戏了…就不能多陪陪我吗？"
 
 ---
 
@@ -132,7 +129,7 @@ class YandereModeManager(context: Context) {
     suspend fun start()
     suspend fun requestRefresh(force: Boolean = false)
     fun canAccessUsageStats(): Boolean
-    fun buildYandereModeSystemPrompt(role: CompanionRole): String
+    fun buildYandereModeSystemPrompt(): String
     fun shouldTriggerThisRound(): Boolean
 }
 ```
@@ -206,5 +203,4 @@ suspend fun setYandereModeInstalledApps(enabled: Boolean)
 | `UsageStats` 权限被拒绝 | 静默降级，不注入 Prompt |
 | 收集数据耗时导致 ANR | 使用 `Dispatchers.IO` 异步收集 |
 | Prompt 过长 | 仅注入 TOP 5 应用 + 应用总数，控制长度 |
-| 角色性别未知 | 使用 `companion.role` 判断，兜底使用女友语气 |
-| 数据隐私争议 | UI 明确告知数据不上传、仅本地使用 |
+| 数据隐私争议 | UI 如实告知：本地采集，使用云端 API 时摘要会发给 AI 厂商 |
