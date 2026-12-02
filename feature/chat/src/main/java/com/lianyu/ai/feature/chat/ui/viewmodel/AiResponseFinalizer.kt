@@ -1,6 +1,5 @@
 package com.lianyu.ai.feature.chat.ui.viewmodel
 
-import android.app.Application
 import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.common.StickerInfo
@@ -57,7 +56,6 @@ private const val BREEZE_VOICE_CHUNK_MAX_CHARS = 80
  * @param isReasoning reasoning 显示开关 StateFlow（引用）
  * @param turnState 单轮状态（表情包互斥、stale sticker）
  * @param chatTtsController TTS 控制器（自动朗读）
- * @param application Application（用于微信广播）
  * @param questionRegex 问句正则（追问触发判断）
  */
 class AiResponseFinalizer(
@@ -74,7 +72,6 @@ class AiResponseFinalizer(
     private val isReasoning: MutableStateFlow<Boolean>,
     private val turnState: ChatTurnState,
     private val chatTtsController: ChatTtsController,
-    private val application: Application,
     private val questionRegex: Regex,
 ) {
     /**

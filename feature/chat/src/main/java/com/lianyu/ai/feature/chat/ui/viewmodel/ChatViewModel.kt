@@ -117,7 +117,6 @@ class ChatViewModel(
     @Volatile
     private var chatTtsConfig: ChatTtsConfig = ChatTtsConfig.fromSharedPreferences(application)
     private val chatTtsController = ChatTtsController(
-        context = application.applicationContext,
         ttsService = ttsService,
         configProvider = { chatTtsConfig },
         // 每个角色可以有自己的音色和语速（存在聊天详情设置里），没设置就沿用全局
@@ -866,7 +865,6 @@ class ChatViewModel(
         isReasoning = _isReasoning,
         turnState = turnState,
         chatTtsController = chatTtsController,
-        application = getApplication(),
         questionRegex = QUESTION_REGEX,
     ).apply {
         // 注入 companionInfoProvider，让 Finalizer 能取到当前 companion 数据用于追问
