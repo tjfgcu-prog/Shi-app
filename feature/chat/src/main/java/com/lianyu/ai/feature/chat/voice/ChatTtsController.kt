@@ -1,6 +1,5 @@
 package com.lianyu.ai.feature.chat.voice
 
-import android.content.Context
 import android.media.MediaMetadataRetriever
 import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.network.tts.ChatTtsConfig
@@ -19,7 +18,6 @@ import java.io.File
  * 由 [VoiceSynthQueue] 排队调用，成功后写成 ChatMessage(type=VOICE)，复用 VoiceMessageBubble 渲染。
  */
 class ChatTtsController(
-    private val context: Context,
     private val ttsService: TtsService,
     private val configProvider: () -> ChatTtsConfig,
     /** 当前角色单独设置的 (音色编号, 语速)；null 表示沿用全局设置 */
