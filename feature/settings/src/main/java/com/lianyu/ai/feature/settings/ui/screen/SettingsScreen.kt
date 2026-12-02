@@ -502,7 +502,6 @@ private fun ApiCardsSection(
             modifier = Modifier.padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            
 
             configs.forEach { config ->
                 val result = connectionStatus[viewModel.connectionKey(config)]
@@ -1091,7 +1090,7 @@ fun ApiConfigEditDialog(
                     if (hasModels && !modelFetchState.isLoading) {
                         Button(
                             onClick = {
-                                // 重新获取模型列表时清空已选模型，触发自动重新随机
+                                // 重新获取模型列表时清空已选模型，触发自动重新选择
                                 model = ""
                                 lastFetchedParams = ""
                                 onFetchModels?.invoke(baseUrl, apiKey.trim(), skipCertVerify)

@@ -70,9 +70,6 @@ import com.lianyu.ai.uicommon.theme.PetalPrimaryContainer
 import com.lianyu.ai.uicommon.theme.PetalSecondaryContainer
 import com.lianyu.ai.uicommon.theme.PetalSurfaceContainerLow
 
-
-
-
 // ═══ 连接测试 error code mapping ═══
 private fun mapErrorCode(code: String): String = when (code) {
     "network_error" -> "网络不通"
