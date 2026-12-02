@@ -106,13 +106,4 @@ object ServiceRegistry {
     fun <T : Any> getOrThrow(type: Class<T>): T {
         return get(type) ?: throw IllegalStateException("${type.name} not registered in ServiceRegistry")
     }
-
-    /**
-     * 清空所有注册项与单例缓存。仅在 Application.onTerminate 调用。
-     */
-    fun clear() {
-        factories.clear()
-        singletonFactories.clear()
-        singletons.clear()
-    }
 }
