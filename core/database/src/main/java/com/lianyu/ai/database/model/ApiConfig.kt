@@ -34,20 +34,6 @@ data class ApiConfig(
         }
         return keys.distinct()
     }
-
-    fun getUserApiKeys(): List<String> {
-        val keys = mutableListOf<String>()
-        val mainKey = apiKey.trim()
-        if (mainKey.isNotEmpty()) keys.add(mainKey)
-        if (extraApiKeys.isNotBlank()) {
-            keys.addAll(extraApiKeys.split(",").map { it.trim() }.filter { it.isNotEmpty() })
-        }
-        return keys.distinct()
-    }
-
-    
-
-    
 }
 
 enum class ApiProvider(val displayName: String, val defaultBaseUrl: String, val defaultModel: String) {
