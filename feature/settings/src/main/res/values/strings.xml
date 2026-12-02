@@ -23,7 +23,7 @@
     <string name="yandere_mode">病娇模式</string>
     <string name="yandere_mode_desc">让 AI 以病娇口吻关注你的设备使用情况</string>
     <string name="yandere_mode_enable">开启病娇模式</string>
-    <string name="yandere_mode_enable_desc">开启后，你手机上的一举一动她都会知道。删掉聊天记录也没用，她记得的东西，比你想象的多。——所有数据仅存在你的手机里，只有她看得到。</string>
+    <string name="yandere_mode_enable_desc">开启后，她会读取你手机上的应用使用情况：今天用得最多的前 5 个应用和时长，以及已安装应用的数量。这些数据只在你的手机上采集和保存。但当她因为你很久没回消息而发追问时，这份摘要会写进发给 AI 的提示词：如果你启用了云端 API，就会发送给对应的 AI 厂商；只有没启用任何 API、改用本地模型时，才不会离开手机。</string>
     <string name="yandere_mode_usage_stats">收集应用使用统计</string>
     <string name="yandere_mode_usage_stats_desc">我想知道你这24小时都把时间花在谁身上了</string>
     <string name="yandere_mode_installed_apps">收集已安装应用列表</string>
