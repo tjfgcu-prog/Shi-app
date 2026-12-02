@@ -80,15 +80,6 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        
-
-        fun shutdown() {
-            synchronized(LOCK) {
-                INSTANCE?.close()
-                INSTANCE = null
-            }
-        }
-
         private fun buildDatabase(context: Context): AppDatabase {
             // [M6 FIX] autoBackupIfNeeded 做文件 copyTo IO，不应在 getDatabase 首次调用路径
             // （可能在主线程）同步执行。这里只构建数据库，备份交给 Application.bgScope 异步触发。
