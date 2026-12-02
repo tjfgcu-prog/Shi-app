@@ -75,11 +75,6 @@ object ChatBackgroundCache {
         preloadScope.launch { loadBitmap(context, key) }
     }
 
-    fun clear() {
-        cache.values.forEach { it?.recycle() }
-        cache.clear()
-    }
-
     private fun calculateInSampleSize(
         options: BitmapFactory.Options,
         reqWidth: Int,
