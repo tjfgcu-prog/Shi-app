@@ -48,7 +48,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val connectionStatus: StateFlow<Map<String, ConnectionResult>> = _connectionStatus.asStateFlow()
     private val connectionStatusMap = java.util.concurrent.ConcurrentHashMap<String, ConnectionResult>()
 
-    // 保存测试连接后更新的配置（包含远程密钥和随机选择的模型）
+    // 保存测试连接后更新的配置（包含测试结果和选定的模型）
     private val _testedConfigs = MutableStateFlow<Map<String, ApiConfig>>(emptyMap())
     val testedConfigs: StateFlow<Map<String, ApiConfig>> = _testedConfigs.asStateFlow()
     private val testedConfigsMap = java.util.concurrent.ConcurrentHashMap<String, ApiConfig>()
@@ -260,11 +260,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 val key = connectionKey(config)
                 val draftStatus = _connectionStatus.value[key]
                 
-                // 优先使用测试连接后保存的配置（包含远程密钥和测试结果）
+                // 优先使用测试连接后保存的配置（包含测试结果）
                 val testedConfig = _testedConfigs.value[key]
 
                 val configToSave = if (testedConfig != null && draftStatus?.status == ConnectionStatus.CONNECTED) {
-                    // 合并测试后的远程密钥/连接状态，但保留用户手动填写的字段
+                    // 合并测试后的连接状态，但保留用户手动填写的字段
                     testedConfig.copy(
                         id = config.id,  // 保持原始ID
                         // 如果用户手动填写了密钥/地址/模型，优先尊重用户选择；否则沿用测试后的值
@@ -380,15 +380,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             updateConnectionStatus(key, ConnectionResult(ConnectionStatus.TESTING))
             // [R16 FIX] 顶层 try/finally：原实现若异常逃逸（非 runCatching 内），TESTING 状态永久卡住。
             try {
-            var allKeys = config.getAllApiKeys()
+            val allKeys = config.getAllApiKeys()
 
             SecureLog.d("SettingsViewModel", "=== TEST CONNECTION START ===")
             SecureLog.d("SettingsViewModel", "Testing config: provider=${config.provider}, baseUrl=${config.baseUrl}, model=${config.model}")
-            SecureLog.d("SettingsViewModel", "Available keys: ${allKeys.size} (userKey=${config.apiKey.takeIf { it.isNotBlank() }?.take(8)}..., remote=${allKeys.size > 1})")
+            SecureLog.d("SettingsViewModel", "Available keys: ${allKeys.size}")
             SecureLog.d("SettingsViewModel", "isEnabled=${config.isEnabled}, connectionTested=${config.connectionTested}")
             SecureLog.d("SettingsViewModel", "providerName=${config.provider.name}")
 
-            var currentConfig = config
+            val currentConfig = config
 
             if (allKeys.isEmpty()) {
                 updateConnectionStatus(key, ConnectionResult(ConnectionStatus.FAILED, 0L, "API Key 为空，请填写主密钥"))
@@ -419,12 +419,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         put(currentConfig.provider.name, models)
                     }
 
-                    // P2-15: 优先选 chat 模型，避免随机到 embedding/vision-only 模型导致测试失败
+                    // P2-15: 优先选 chat 模型，避免选到 embedding/vision-only 模型导致测试失败
                     // [FIX] 补上 kimi，避免 kimi-k2.7-code 等模型被排除
                     val chatKeywords = com.lianyu.ai.common.AiModelConstants.CHAT_MODEL_KEYWORDS
 val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCase = true) } }
-
-                    
 
                     // 用户已填模型名则尊重用户选择，未填则自动选第一个 chat 模型
                     val testModel = when {
@@ -528,9 +526,9 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
                 errorMessage = if (!isSuccess) result.exceptionOrNull()?.message else null
             ))
 
-            // 保存测试后的配置（包含远程密钥和随机选择的模型）
+            // 保存测试后的配置（包含测试结果和选定的模型）
             if (isSuccess) {
-                // 使用测试时的配置（包含远程密钥和随机模型）
+                // 使用测试时的配置（包含测试结果和选定的模型）
                 val finalConfig = testConfig.copy(
                     connectionTested = true,
                     connectionTestedAt = System.currentTimeMillis(),
@@ -541,7 +539,7 @@ val chatModels = models.filter { m -> chatKeywords.any { m.contains(it, ignoreCa
                 
                 if (config.id > 0) {
                     repository.updateConfig(finalConfig)
-                    SecureLog.d("SettingsViewModel", "Saved tested config with remote keys and random model: ${finalConfig.model}")
+                    SecureLog.d("SettingsViewModel", "Saved tested config, model: ${finalConfig.model}")
                 }
             } else if (config.id > 0) {
                 // 测试失败，只更新测试状态
