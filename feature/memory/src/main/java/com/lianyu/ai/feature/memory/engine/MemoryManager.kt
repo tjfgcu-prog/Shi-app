@@ -762,10 +762,19 @@ class MemoryManager private constructor(
         else -> null
     }
 
-    /** 备份导出：某个角色/群聊的全部记忆条目（去掉向量）序列化成 JSON；没有记忆返回空串。 */
+    /**
+     * 备份导出：某个角色/群聊的全部记忆条目（去掉向量）序列化成 JSON，按时间从旧到新排列；没有记忆返回空串。
+     * 启动时的异步加载可能还没轮到这个作用域，所以中期层缓存里没有时直接读磁盘，免得备份漏掉中期记忆。
+     */
     override suspend fun exportMemories(companionId: Long?, groupId: Long?): String = withContext(Dispatchers.IO) {
         val (scope, id) = resolveScope(companionId, groupId) ?: return@withContext ""
-        val items = getMemories(scope, id).map { it.copy(embedding = null) }
+        val key = scopeKey(scope, id)
+        val long = store.loadTier(scope, id, MemoryTier.LONG)
+        val longIds = long.mapTo(HashSet()) { it.id }
+        val mid = (midTermCache[key]?.toList() ?: store.loadTier(scope, id, MemoryTier.MID))
+            .filter { it.id !in longIds }
+        val short = shortTermCache[key]?.toList() ?: emptyList()
+        val items = (short + mid + long).sortedBy { it.timestamp }.map { it.copy(embedding = null) }
         if (items.isEmpty()) "" else backupJson.encodeToString(items)
     }
 
@@ -785,7 +794,8 @@ class MemoryManager private constructor(
                         store.saveStoryState(scope, id, story)
                     }
 
-                    val restored = items.map { item ->
+                    // 缓存列表按从旧到新排列：淘汰和提升都是从第 0 个（最旧的）开始取
+                    val restored = items.sortedBy { it.timestamp }.map { item ->
                         item.copy(
                             scope = scope,
                             sourceId = id,
