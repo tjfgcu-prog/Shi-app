@@ -80,6 +80,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _testCompletionEvent = MutableSharedFlow<TestCompletionEvent>(extraBufferCapacity = 1)
     val testCompletionEvent: SharedFlow<TestCompletionEvent> = _testCompletionEvent
 
+    // 全局 AI 模式：true=本地，false=云端（默认本地）
+    private val _aiModeLocal = MutableStateFlow(true)
+    val aiModeLocal: StateFlow<Boolean> = _aiModeLocal.asStateFlow()
+
     private val _contextLimit = MutableStateFlow(50)
     val contextLimit: StateFlow<Int> = _contextLimit.asStateFlow()
 
@@ -95,6 +99,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val visionApiKey: StateFlow<String> = _visionApiKey.asStateFlow()
 
    init {
+        viewModelScope.launch {
+            appSettingsStore.aiModeLocalFlow.collect { local ->
+                _aiModeLocal.value = local
+            }
+        }
+
         viewModelScope.launch {
             appSettingsStore.contextLimitFlow.collect { limit ->
                 _contextLimit.value = limit
@@ -132,6 +142,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
 
         
+    }
+
+    /** 切换云端/本地。只改全局模式，不加载也不卸载本地模型。 */
+    fun setAiModeLocal(local: Boolean) {
+        viewModelScope.launch {
+            appSettingsStore.setAiModeLocal(local)
+        }
     }
 
     fun setContextLimit(limit: Int) {
