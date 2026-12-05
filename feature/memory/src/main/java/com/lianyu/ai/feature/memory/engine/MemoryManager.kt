@@ -9,6 +9,7 @@ import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.common.TimeoutBudgets
 import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.AiServiceProvider
+import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -901,7 +902,13 @@ class MemoryManager private constructor(
             append("更新后的摘要：")
         }
 
-        val local = ServiceRegistry.get(LocalModelProvider::class.java)?.takeIf { it.isAvailable() }
+        // 摘要严格跟随全局模式（AI 页「云端或本地」）：本地模式用本地模型，云端模式用云端 API，互不回退
+        val localMode = AppSettingsStore(context).getAiModeLocal()
+        val local = if (localMode) ServiceRegistry.get(LocalModelProvider::class.java)?.takeIf { it.isAvailable() } else null
+        if (localMode && local == null) {
+            dbg("[剧情摘要] 本地模式但本地模型未启用，这次不做摘要")
+            return
+        }
         dbg("[剧情摘要] 开始 companion=$companionId 待摘要=${batch.size}轮 提示词=${prompt.length}字 通道=${if (local != null) "本地模型" else "云端API"}")
         val raw = runCatching {
             if (local != null) {
