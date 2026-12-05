@@ -23,7 +23,6 @@ object TimeoutBudgets {
     
     const val CHAT_VM_BATCH_WINDOW_MS = 2_500L      // ChatViewModel 批量合并窗口
 
-    const val API_CONFIG_WAIT_MS = 1_500L      // 冷启动等待 API 配置加载（竞态窗口）
 
     // === HTTP 客户端通用超时（OkHttp connectTimeout/readTimeout/writeTimeout/pingInterval） ===
     const val HTTP_CONNECT_MS = 10_000L        // TCP 连接建立

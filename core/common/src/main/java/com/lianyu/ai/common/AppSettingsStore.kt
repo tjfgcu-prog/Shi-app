@@ -24,6 +24,10 @@ class AppSettingsStore(context: Context) {
         private const val MIN_CONTEXT_LIMIT = 1
         private const val MAX_CONTEXT_LIMIT = 10000
 
+        // 全局 AI 模式：true=本地，false=云端。默认本地。只决定聊天走哪条路，不负责加载/卸载本地模型。
+        private val AI_MODE_LOCAL_KEY = booleanPreferencesKey("ai_mode_local")
+        private const val DEFAULT_AI_MODE_LOCAL = true
+
         private val SHOW_REASONING_KEY = booleanPreferencesKey("show_reasoning")
         private const val DEFAULT_SHOW_REASONING = false
 
@@ -119,6 +123,17 @@ class AppSettingsStore(context: Context) {
         dataStore.edit { prefs ->
             prefs[CONTEXT_LIMIT_KEY] = limit.coerceIn(MIN_CONTEXT_LIMIT, MAX_CONTEXT_LIMIT)
         }
+    }
+
+    /** 全局 AI 模式：true=本地，false=云端。 */
+    val aiModeLocalFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[AI_MODE_LOCAL_KEY] ?: DEFAULT_AI_MODE_LOCAL
+    }
+
+    suspend fun getAiModeLocal(): Boolean = aiModeLocalFlow.first()
+
+    suspend fun setAiModeLocal(local: Boolean) {
+        dataStore.edit { prefs -> prefs[AI_MODE_LOCAL_KEY] = local }
     }
 
     val showReasoningFlow: Flow<Boolean> = dataStore.data.map { prefs ->
