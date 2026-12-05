@@ -58,7 +58,7 @@ Routes are defined in `MainRoute.kt` and registered in `MainScreen.kt`. Current 
 - `create`, `edit/{companionId}` (Long), `create_group`
 - `roleplay_companions`, `roleplay_settings/{companionId}`, `world_book/{companionId}` (Long)
 - `settings`, `general_settings`, `tts_settings`, `thread_settings`, `token_usage`, `live_log`, `theme`, `frame_rate`, `yandere_mode`, `data_backup`
-- `memory`, `context_memory`, `self_profile`, `companion_self_profile/{companionId}` (Long)
+- `memory`, `self_profile`, `companion_self_profile/{companionId}` (Long)
 
 Pass arguments via navigation path parameters, not global state.
 
@@ -84,6 +84,7 @@ Pass arguments via navigation path parameters, not global state.
 
 - Runs GGUF models on-device through llama.cpp (`io.github.ljcamargo:llamacpp-kotlin`).
 - `LocalModelProviderImpl` implements `LocalModelProvider` and is bound in `ServiceRegistry`; `GgufLocalModel` and `LlamaBackend` wrap the inference engine.
+- Cloud vs local is a global mode (`AppSettingsStore.aiModeLocalFlow`, default local, switched on the AI page). Chat, group chat, regenerate, follow-ups, proactive/yandere messages and summaries follow it strictly with no fallback to the other path; the model's enable switch (`gguf_enabled`) only controls loading, not routing.
 
 ### UI (`core:ui-common`)
 
