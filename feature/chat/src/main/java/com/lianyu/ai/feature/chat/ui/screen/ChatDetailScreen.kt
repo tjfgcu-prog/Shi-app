@@ -88,6 +88,8 @@ fun ChatDetailScreen(
     val settings by store.settingsFlow(companionId).collectAsState(initial = com.lianyu.ai.feature.chat.data.CompanionChatDetailSettings())
     val appSettingsStore = remember { AppSettingsStore(context) }
     val innerThoughtEnabled by appSettingsStore.innerThoughtEnabledFlow(companionId).collectAsState(initial = false)
+    // 全局 AI 模式：本地模式没有表情包功能，详情页不显示「表情包」设置
+    val aiModeLocal by appSettingsStore.aiModeLocalFlow.collectAsState(initial = true)
 
     // 当前语音引擎：只有「本地漫剧女声」才有音色编号可选，Breeze/系统/云端都没有
     val ttsProvider = remember { com.lianyu.ai.network.tts.TtsService.getInstance(context).getCurrentProvider() }
@@ -319,23 +321,25 @@ fun ChatDetailScreen(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-            
-            // Sticker section
-            SectionTitle("表情包")
-            SettingsCard {
-                SettingsSliderRow(
-                    title = "AI发送表情包概率",
-                    subtitle = "${settings.stickerProbability}%",
-                    value = settings.stickerProbability / 100f,
-                    onValueChange = { value ->
-                        scope.launch {
-                            store.updateSettings(companionId) { it.copy(stickerProbability = (value * 100).toInt()) }
-                        }
-                    }
-                )
-            }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            // Sticker section（云端模式才有；本地模式整段不显示）
+            if (!aiModeLocal) {
+                SectionTitle("表情包")
+                SettingsCard {
+                    SettingsSliderRow(
+                        title = "AI发送表情包概率",
+                        subtitle = "${settings.stickerProbability}%",
+                        value = settings.stickerProbability / 100f,
+                        onValueChange = { value ->
+                            scope.launch {
+                                store.updateSettings(companionId) { it.copy(stickerProbability = (value * 100).toInt()) }
+                            }
+                        }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
 
             // 角色扮演（洪荒这类世界观）：这里只留总开关，比例 / 回复长度 / 状态卡 / 世界书在 总设置 → 角色扮演设置
             SectionTitle("角色扮演")

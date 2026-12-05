@@ -219,6 +219,8 @@ fun ChatScreen(
     val reasoningText by viewModel.reasoningText.collectAsState()
     val availableApis by viewModel.availableApis.collectAsState()
     val currentApi by viewModel.currentApi.collectAsState()
+    // 全局 AI 模式：本地模式没有表情包和相册，输入栏不显示「+」
+    val isLocalMode by viewModel.isLocalMode.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
 
     // 聊天页 TTS 朗读状态
@@ -398,6 +400,18 @@ fun ChatScreen(
 
     var showStickerPanel by remember { mutableStateOf(false) }
 
+    // 切到本地模式时，已展开的「+」面板和表情包面板一并收起
+    LaunchedEffect(isLocalMode) {
+        if (isLocalMode) {
+            showExtensionPanel = false
+            showStickerPanel = false
+        }
+    }
+    val onPlusClickHandler: () -> Unit = {
+        showExtensionPanel = !showExtensionPanel
+        showStickerPanel = false
+    }
+
     // Sticker data loaded from StickerManager
     val stickers = remember { mutableStateListOf<StickerInfo>() }
 
@@ -535,8 +549,8 @@ fun ChatScreen(
             ) {
                 
 
-                // Sticker panel
-                StickerPanel(
+                // Sticker panel（本地模式不显示）
+                if (!isLocalMode) StickerPanel(
                     isVisible = showStickerPanel,
                     onStickerClick = { sticker ->
                         viewModel.sendSticker(sticker)
@@ -558,8 +572,8 @@ fun ChatScreen(
                     }
                 )
 
-                // Extension panel
-                ChatInputExtensionPanel(
+                // Extension panel（本地模式不显示）
+                if (!isLocalMode) ChatInputExtensionPanel(
                     isVisible = showExtensionPanel,
                     availableApis = availableApis,
                     currentApi = currentApi,
@@ -612,10 +626,7 @@ fun ChatScreen(
                             onSwitchApi = { provider ->
                                 viewModel.switchApi(provider)
                             },
-                            onPlusClick = {
-                                showExtensionPanel = !showExtensionPanel
-                                showStickerPanel = false
-                            },
+                            onPlusClick = if (isLocalMode) null else onPlusClickHandler,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
