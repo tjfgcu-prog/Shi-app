@@ -23,8 +23,6 @@
     <string name="yandere_mode_desc">让 AI 以病娇口吻关注你的设备使用情况</string>
 
     <!-- 记忆与管理 -->
-    <string name="context_memory">上下文记忆</string>
-    <string name="context_memory_desc">设置 AI 对话记忆条数</string>
 
     <!-- AI与对话 -->
     <string name="thinking_settings">思考设置</string>
