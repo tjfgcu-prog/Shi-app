@@ -84,7 +84,7 @@ private const val NAV_SLIDE_DIVISOR = 12
  * 路由: Home, Contacts, Profile, Chat(id), ChatDetail(id),
  *       GroupChat(id), GroupDetail(id), CreateGroup, CreateCompanion, EditCompanion(id),
  *       Settings, TtsSettings, ThreadSettings, TokenUsage, Theme, FrameRate, YandereMode,
- *       GeneralSettings, Memory, ContextMemory, SelfProfile, CompanionSelfProfile(id), DataBackup,
+ *       GeneralSettings, Memory, SelfProfile, CompanionSelfProfile(id), DataBackup,
  *       RoleplayCompanions, RoleplaySettings(id), LiveLog
  *   差分方程: S[k+1] = f(S[k], E[k])
  *   验证: 所有状态出度 ≥ 1 (popBackStack 保证)
@@ -319,7 +319,6 @@ fun MainScreen(mainActivity: Activity) {
                     }
                 }
                 
-                composable(MainRoute.ContextMemory.route) { ContextMemoryScreen(onNavigateBack = { navController.popBackStack() }) }
                     composable(MainRoute.SelfProfile.route) {
                     SelfProfileScreen(
                         onNavigateBack = { navController.popBackStack() },
@@ -338,7 +337,6 @@ fun MainScreen(mainActivity: Activity) {
                         
                         // 记忆与管理
                         onMemoryClick = { navController.navigate(MainRoute.Memory.route) },
-                        onContextMemoryClick = { navController.navigate(MainRoute.ContextMemory.route) },
                         // AI与外观
                         onSettingsClick = { navController.navigate(MainRoute.Settings.route) },
                         onThemeClick = { navController.navigate(MainRoute.Theme.route) },

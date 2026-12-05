@@ -44,7 +44,6 @@ sealed class MainRoute(val route: String) {
 
     // === 个人中心 ===
     object Memory : MainRoute("memory")
-    object ContextMemory : MainRoute("context_memory")
     object SelfProfile : MainRoute("self_profile")
     data class CompanionSelfProfile(val companionId: Long) : MainRoute("companion_self_profile/$companionId") 
     
