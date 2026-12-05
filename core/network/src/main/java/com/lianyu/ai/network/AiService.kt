@@ -19,6 +19,7 @@ import com.lianyu.ai.domain.AiCompanionInfo
 import com.lianyu.ai.domain.AiMessageType
 import com.lianyu.ai.domain.AiResponse
 import com.lianyu.ai.domain.AiServiceProvider
+import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.ProactiveMessageSettings
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.database.repository.ApiConfigRepository
@@ -29,6 +30,7 @@ import com.lianyu.ai.database.repository.UserRepository
 
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -78,10 +80,38 @@ class AiService(context: Context) : AiServiceProvider {
         return apiConfigRepository.getActiveEnabledConfig()
     }
 
+    // ── 全局模式（AI 页「云端或本地」开关）：严格二选一，互不回退 ──
+
+    /** true=本地模式，false=云端模式。 */
+    private suspend fun isLocalMode(): Boolean = appSettingsStore.getAiModeLocal()
+
+    /** 本地模型已启用（已加载）时返回它，否则 null。只在本地模式下使用。 */
+    private suspend fun readyLocalProvider(): LocalModelProvider? =
+        ServiceRegistry.get(LocalModelProvider::class.java)?.takeIf { it.isAvailable() }
+
+    /**
+     * 用本地模型生成，带"停止等待"的超时。
+     * 超时只是不再等：原生推理没法在中途安全打断，让它自己跑完（期间本地模型的互斥锁一直被占着，
+     * 不会有两条生成同时进原生层）。
+     */
+    private suspend fun generateLocalWaiting(
+        local: LocalModelProvider,
+        prompt: String,
+        context: String
+    ): String? {
+        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+            .async { local.generateResponse(prompt = prompt, context = context) }
+        return kotlinx.coroutines.withTimeoutOrNull(TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) { job.await() }
+    }
+
     
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
+
+        /** 本地模式群聊：最多带入多少行最近的群聊记录 / 多少字（本地模型上下文有限）。 */
+        private const val LOCAL_GROUP_HISTORY_LINES = 12
+        private const val LOCAL_GROUP_HISTORY_CHARS = 2000
 
         /** 🔒 Shared thread pool for fetchModels() — prevents per-call thread leak. */
         private val fetchModelsExecutor = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
@@ -312,11 +342,12 @@ class AiService(context: Context) : AiServiceProvider {
 
         return SecureLog.timed("AiService", "sendMessage") {
             withContext(Dispatchers.IO) {
+                // 提示语以 [TOAST] 开头：调用方弹出提示条，不存进聊天记录
                 val config = resolveConfig()
-                    ?: return@withContext AiResponse("请先配置并启用可用的API。在「我」->「AI」中添加密钥并测试连接。")
+                    ?: return@withContext AiResponse("[TOAST]请先配置并启用可用的API")
 
                 if (config.model.isBlank()) {
-                    return@withContext AiResponse("模型名未配置，请在「AI」中重新测试连接以自动选择模型。")
+                    return@withContext AiResponse("[TOAST]模型名未配置，请在「AI」中重新测试连接以自动选择模型。")
                 }
 
                 val sortedHistory = history.sortedBy { it.timestamp }
@@ -377,11 +408,13 @@ class AiService(context: Context) : AiServiceProvider {
         instructionOverride: String? = null
     ): String? {
         return withContext(Dispatchers.IO) {
-            val config = resolveConfig()
-            val localModelProvider = com.lianyu.ai.domain.ServiceRegistry.get(com.lianyu.ai.domain.LocalModelProvider::class.java)
-            val useLocalModel = config == null && localModelProvider?.isAvailable() == true
+            // 严格跟随全局模式：本地模式只用本地模型，云端模式只用云端 API，互不回退
+            val localMode = isLocalMode()
+            val localModelProvider = if (localMode) readyLocalProvider() else null
+            val config = if (localMode) null else resolveConfig()
+            val useLocalModel = localModelProvider != null
             if (config == null && !useLocalModel) {
-                SecureLog.w("AiService", "No active API config and no local model available, skipping proactive message")
+                SecureLog.w("AiService", "No usable channel for current mode (local=$localMode), skipping proactive message")
                 return@withContext null
             }
             if (config != null && config.model.isBlank()) {
@@ -467,11 +500,18 @@ class AiService(context: Context) : AiServiceProvider {
 
         return SecureLog.timed("AiService", "sendMessageWithCustomSystem") {
             withContext(Dispatchers.IO) {
+                // 本地模式：群聊也走本地模型（逐个生成，精简上下文）
+                if (isLocalMode()) {
+                    val local = readyLocalProvider()
+                        ?: throw IllegalStateException("请先在 AI 页选择并启用本地模型")
+                    return@withContext generateGroupReplyLocal(companion, history, customSystemPrompt, companionNameMap, local)
+                }
+
                 val config = resolveConfig()
-                    ?: return@withContext "请先配置并启用可用的API。在「我」->「AI」中添加密钥并测试连接。"
+                    ?: throw IllegalStateException("请先配置并启用可用的API")
 
                 if (config.model.isBlank()) {
-                    return@withContext "模型名未配置，请在「AI」中重新测试连接以自动选择模型。"
+                    throw IllegalStateException("模型名未配置，请在「AI」中重新测试连接以自动选择模型。")
                 }
 
                 val sortedHistory = history.sortedBy { it.timestamp }
@@ -504,6 +544,38 @@ class AiService(context: Context) : AiServiceProvider {
                 }
             }
         }
+    }
+
+    /**
+     * 本地模式的群聊回复：把最近的群聊记录拼成一段文本，交给本地模型生成这一个成员的一条回复。
+     * 返回空串表示这次没生成出内容（调用方会跳过）。
+     */
+    private suspend fun generateGroupReplyLocal(
+        companion: CompanionModel,
+        history: List<ChatMessage>,
+        systemPrompt: String,
+        companionNameMap: Map<Long, String>,
+        local: LocalModelProvider
+    ): String {
+        val recent = history.sortedBy { it.timestamp }.takeLast(LOCAL_GROUP_HISTORY_LINES)
+        val historyText = buildString {
+            recent.forEach { msg ->
+                val speaker = when {
+                    msg.isFromUser -> "用户"
+                    msg.companionId == companion.id -> companion.name
+                    else -> companionNameMap[msg.companionId] ?: "群友"
+                }
+                // 群聊里的图片消息内容是 "[图片] 路径"，本地模型只需要知道发过图片
+                val raw = if (msg.type == MessageType.IMAGE) "[图片]" else msg.content.removePrefix("[其他群友] ")
+                val text = if (raw.startsWith("[图片]")) "[图片]" else raw
+                appendLine("$speaker：$text")
+            }
+        }.takeLast(LOCAL_GROUP_HISTORY_CHARS)
+        val prompt = "$historyText\n请以${companion.name}的身份，针对群里最新的发言自然地回一句，直接输出内容，不要加名字前缀。"
+        SecureLog.api("SEND-CUSTOM", "local group reply, history=${recent.size} lines, prompt=${prompt.length} chars")
+        val raw = generateLocalWaiting(local, prompt, systemPrompt)
+            ?: throw java.util.concurrent.TimeoutException("Local model timeout")
+        return LocalModelReply.clean(raw, companion.name)
     }
 
     private suspend fun callOpenAiCompatibleForJudge(judgePrompt: String): String {
@@ -1388,12 +1460,12 @@ $chatText
 
                 if (config == null) {
                     SecureLog.e("VISION", "ERROR: config is null!")
-                    return@withContext AiResponse("请先配置并启用可用的API。在「我」->「AI」中添加密钥并测试连接。")
+                    return@withContext AiResponse("[TOAST]请先配置并启用可用的API")
                 }
 
                 if (config.model.isBlank()) {
                     SecureLog.e("VISION", "ERROR: model is blank!")
-                    return@withContext AiResponse("模型名未配置，请在「AI」中重新测试连接以自动选择模型。")
+                    return@withContext AiResponse("[TOAST]模型名未配置，请在「AI」中重新测试连接以自动选择模型。")
                 }
 
                 val isVisionEnabled = try {
@@ -1937,22 +2009,21 @@ $chatText
         recentMessages: List<ChatMessage>,
         lastAiContent: String
     ): String? = withContext(Dispatchers.IO) {
-        val config = resolveConfig()
-        if (config == null || config.model.isBlank()) return@withContext null
+        // 严格跟随全局模式：本地模式只用本地模型，云端模式只用云端 API，互不回退
+        val localMode = isLocalMode()
+        val localModelProvider = if (localMode) readyLocalProvider() else null
+        val config = if (localMode) null else resolveConfig()
+        if (localMode) {
+            if (localModelProvider == null) return@withContext null
+        } else if (config == null || config.model.isBlank()) {
+            return@withContext null
+        }
 
         val sortedMessages = recentMessages.sortedBy { it.timestamp }
         val lastUserMsg = sortedMessages.lastOrNull { it.isFromUser }?.content ?: ""
-
-        val messages = mutableListOf<Message>()
         val recentContext = sortedMessages.takeLast(10)
-        for (msg in recentContext) {
-            messages.add(Message(
-                role = if (msg.isFromUser) "user" else "assistant",
-                content = msg.content
-            ))
-        }
 
-        messages.add(Message("user", buildString {
+        val followUpInstruction = buildString {
             appendLine("你是${companion.name}，刚回复了：\"${lastAiContent.take(100)}\"")
             appendLine("用户之前说了：\"${lastUserMsg.take(100)}\"")
             appendLine()
@@ -1962,15 +2033,37 @@ $chatText
             appendLine("3. 带语气词（呀/呢/啦/嘛/哼/嘿嘿/诶/哇）")
             appendLine("4. 禁止万能开场白（在干嘛/想你了/好久不见），必须针对具体内容")
             appendLine("5. 直接输出追问内容，不要解释不要思考")
-        }))
+        }
 
         try {
-            val rawResponse = when (config.provider) {
-                ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
-                    callOpenAiCompatible(config, messages)
+            val rawResponse = if (localModelProvider != null) {
+                // 本地：把最近的对话拼成文本，一起交给本地模型（旧图片消息换成 [图片]）
+                val recentText = recentContext.joinToString("\n") { msg ->
+                    val text = if (msg.type == MessageType.IMAGE) "[图片]" else msg.content
+                    "${if (msg.isFromUser) "用户" else companion.name}：$text"
                 }
-                ApiProvider.ANTHROPIC -> {
-                    callAnthropic(config, messages, "")
+                val raw = generateLocalWaiting(
+                    localModelProvider,
+                    prompt = "$recentText\n\n$followUpInstruction",
+                    context = "你是${companion.name}，正在和用户聊天。"
+                ) ?: throw java.util.concurrent.TimeoutException("Local model timeout")
+                LocalModelReply.clean(raw, companion.name)
+            } else {
+                val messages = mutableListOf<Message>()
+                for (msg in recentContext) {
+                    messages.add(Message(
+                        role = if (msg.isFromUser) "user" else "assistant",
+                        content = msg.content
+                    ))
+                }
+                messages.add(Message("user", followUpInstruction))
+                when (config!!.provider) {
+                    ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
+                        callOpenAiCompatible(config, messages)
+                    }
+                    ApiProvider.ANTHROPIC -> {
+                        callAnthropic(config, messages, "")
+                    }
                 }
             }
             val cleaned = rawResponse
