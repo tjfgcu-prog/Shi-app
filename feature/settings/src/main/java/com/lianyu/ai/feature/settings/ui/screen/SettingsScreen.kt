@@ -137,6 +137,8 @@ fun SettingsScreen(
     val testedConfigs by viewModel.testedConfigs.collectAsState()
     val visionEnabled by viewModel.visionEnabled.collectAsState()
     val visionModel by viewModel.visionModel.collectAsState()
+    val aiModeLocal by viewModel.aiModeLocal.collectAsState()
+    val contextLimit by viewModel.contextLimit.collectAsState()
     var expandedProvider by remember { mutableStateOf<ApiProvider?>(null) }
     var isVisible by remember { mutableStateOf(true) }
     var newConfigDialog by remember { mutableStateOf<ApiConfig?>(null) }
@@ -202,6 +204,29 @@ fun SettingsScreen(
                 .padding(top = paddingValues.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
         ) {
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // ====== 云端或本地 开关（左本地、右云端，默认本地）======
+            Column(modifier = Modifier.padding(horizontal = 24.dp)) {
+                AiModeSwitchCard(
+                    isLocal = aiModeLocal,
+                    onModeChange = { viewModel.setAiModeLocal(it) },
+                    textPrimaryColor = textPrimaryColor,
+                    textSecondaryColor = textSecondaryColor
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (aiModeLocal) {
+                // ====== 本地页：GGUF 模型卡 + 上下文长度 ======
+                GgufLocalModelSection(
+                    isVisible = isVisible,
+                    textPrimaryColor = textPrimaryColor,
+                    textSecondaryColor = textSecondaryColor
+                )
+            } else {
+            // ====== 云端页：API 配置 + 视觉模型设置 + 对话上下文条数 ======
             AnimatedVisibility(
                 visible = isVisible,
                 enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 }
@@ -215,9 +240,6 @@ fun SettingsScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // ====== API Cards Section ======
             ApiCardsSection(
                 isVisible = isVisible,
                 configs = configs,
@@ -240,14 +262,17 @@ fun SettingsScreen(
                 onVisionClick = { showVisionModelSettings = true }
             )
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // ====== GGUF Local Model Section (custom import) ======
-            GgufLocalModelSection(
-                isVisible = isVisible,
-                textPrimaryColor = textPrimaryColor,
-                textSecondaryColor = textSecondaryColor
-            )
+            Column(modifier = Modifier.padding(horizontal = 24.dp)) {
+                CloudContextCards(
+                    contextLimit = contextLimit,
+                    onContextLimitChange = { viewModel.setContextLimit(it) },
+                    textPrimaryColor = textPrimaryColor,
+                    textSecondaryColor = textSecondaryColor
+                )
+            }
+            }
             Spacer(modifier = Modifier.height(32.dp))
         }
     }
