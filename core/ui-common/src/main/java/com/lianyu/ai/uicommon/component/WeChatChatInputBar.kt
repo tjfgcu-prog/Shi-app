@@ -97,16 +97,19 @@ fun WeChatChatInputBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                IconButton(
-                    onClick = { onPlusClick?.invoke() },
-                    modifier = Modifier.size(adaptiveSizing.iconButtonSize)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = stringResource(R.string.more),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(adaptiveSizing.iconSize)
-                    )
+                // onPlusClick 为 null 时不显示「+」（本地模式没有表情包和相册）
+                if (onPlusClick != null) {
+                    IconButton(
+                        onClick = onPlusClick,
+                        modifier = Modifier.size(adaptiveSizing.iconButtonSize)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = stringResource(R.string.more),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(adaptiveSizing.iconSize)
+                        )
+                    }
                 }
 
                 Box(
