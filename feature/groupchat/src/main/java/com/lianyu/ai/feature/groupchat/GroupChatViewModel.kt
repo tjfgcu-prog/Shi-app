@@ -25,7 +25,10 @@ import com.lianyu.ai.feature.groupchat.mention.MentionEnhancer
 import com.lianyu.ai.feature.groupchat.mention.MentionMessageSnapshot
 import com.lianyu.ai.feature.groupchat.mention.MentionNormalizer
 import com.lianyu.ai.feature.groupchat.mention.MentionParser
+import com.lianyu.ai.common.AppSettingsStore
+import com.lianyu.ai.database.repository.ApiConfigRepository
 import com.lianyu.ai.domain.AiServiceProvider
+import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.database.repository.UserRepository
@@ -36,11 +39,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -65,6 +73,30 @@ class GroupChatViewModel(
     private val aiServiceProvider: AiServiceProvider by lazy {
         ServiceRegistry.get(AiServiceProvider::class.java)
             ?: throw IllegalStateException("AiServiceProvider not registered")
+    }
+
+    private val appSettingsStore = AppSettingsStore(application)
+    private val apiConfigRepository = ApiConfigRepository(database.apiConfigDao())
+
+    /**
+     * 全局 AI 模式（AI 页「云端或本地」开关）：true=本地，false=云端。
+     * 界面据此显隐「+」；群聊回复严格跟随这个模式：云端同时回复，本地逐个生成。
+     */
+    val isLocalMode: StateFlow<Boolean> = appSettingsStore.aiModeLocalFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    // 提示语（弹出提示条展示，不存进群聊记录）
+    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val notices: SharedFlow<String> = _notices.asSharedFlow()
+
+    /** 按当前模式检查能不能生成回复。能返回 null；不能返回要弹出的提示语。 */
+    private suspend fun blockedHint(): String? {
+        return if (appSettingsStore.getAiModeLocal()) {
+            val ready = ServiceRegistry.get(LocalModelProvider::class.java)?.isAvailable() == true
+            if (ready) null else "请先在 AI 页选择并启用本地模型"
+        } else {
+            if (apiConfigRepository.getActiveEnabledConfig() == null) "请先配置并启用可用的API" else null
+        }
     }
 
     // 记忆提供者：跨会话记忆上下文与提取（通过 ServiceRegistry 解耦）
@@ -181,6 +213,13 @@ class GroupChatViewModel(
                 )
                 groupMessageRepository.sendMessage(userMessage)
 
+                // 按当前模式检查能不能生成：不能就弹提示条（不存进群聊记录），不触发回复
+                val hint = blockedHint()
+                if (hint != null) {
+                    _notices.tryEmit(hint)
+                    return@launch
+                }
+
                 val userMentionedIds = MentionParser.extractMentionedCharacterIds(normalizedContent, activeCompanions)
                 Log.d("GroupChatMention", "用户提及角色IDs: $userMentionedIds, 原文: $content → 标准化: $normalizedContent")
 
@@ -233,7 +272,27 @@ class GroupChatViewModel(
 
             Log.d("GroupChatM", "第${round}轮发言顺序: ${prioritizedMembers.map { it.name }}")
 
-            withContext(Dispatchers.IO) {
+            if (appSettingsStore.getAiModeLocal()) {
+                // 本地模式：本地模型一次只能生成一条，成员逐个来（同一轮内成员之间互不可见的规则不变）
+                withContext(Dispatchers.IO) {
+                    for (companion in prioritizedMembers) {
+                        try {
+                            processCompanionReply(
+                                companion = companion,
+                                activeCompanions = activeCompanions,
+                                baseHistorySnapshot = baseHistorySnapshot,
+                                repliedIds = repliedIds,
+                                round = round
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e("GroupChatM", "[${companion.name}] 第${round}轮失败", e)
+                        }
+                    }
+                }
+            } else withContext(Dispatchers.IO) {
+                // 云端模式：成员同时回复
                 prioritizedMembers.mapIndexed { index, companion ->
                     async {
                         try {
@@ -362,6 +421,10 @@ class GroupChatViewModel(
         historySnapshot: List<GroupMessage>,
         excludeCompanionIds: Set<Long> = emptySet()
     ): String {
+        // 本地模式：走精简提示词，不用下面云端那套长提示词
+        if (appSettingsStore.getAiModeLocal()) {
+            return generateLocalGroupReply(companion, allActiveCompanions, historySnapshot, excludeCompanionIds)
+        }
         val allHistory = historySnapshot.map { msg ->
             ChatMessage(
                 id = msg.id,
@@ -420,6 +483,53 @@ class GroupChatViewModel(
         return aiServiceProvider.sendMessageWithCustomSystem(
             companion.toAiCompanionInfo(), historySnapshot.map { it.toAiChatMessage() },
             baseSystemPrompt, companionNameMap = companionNameMap
+        )
+    }
+
+    /**
+     * 本地模式的群聊回复：精简提示词（名字 + 人设 + 群成员 + 几条短规则），没有表情包。
+     * 历史由 AiService 按"名字：内容"逐行拼成文本交给本地模型。
+     */
+    private suspend fun generateLocalGroupReply(
+        companion: CompanionEntity,
+        allActiveCompanions: List<CompanionEntity>,
+        historySnapshot: List<GroupMessage>,
+        excludeCompanionIds: Set<Long>
+    ): String {
+        val otherNames = allActiveCompanions.filter { it.id != companion.id }.joinToString("、") { it.name }
+        val currentUserName = userRepository.userName.first()
+        val userProfileText = userRepository.getEffectiveSelfProfile(null).toPromptText()
+
+        val systemPrompt = buildString {
+            appendLine("你叫${companion.name}，正在一个微信群里和朋友们聊天。")
+            appendLine("群里的人：你（${companion.name}）、${otherNames}，以及群主${currentUserName}（聊天记录里写作“用户”）。")
+            if (userProfileText.isNotBlank()) appendLine(userProfileText)
+            // 角色设定：填了系统提示词就用它，否则用性格、说话风格、背景
+            val customPrompt = companion.systemPrompt?.trim().orEmpty()
+            if (customPrompt.isNotBlank()) {
+                appendLine(customPrompt.take(2000))
+            } else {
+                companion.personality.trim().takeIf { it.isNotBlank() }?.let { appendLine("性格：${it.take(300)}") }
+                companion.speakingStyle?.trim()?.takeIf { it.isNotBlank() }?.let { appendLine("说话风格：${it.take(100)}") }
+                companion.backstory?.trim()?.takeIf { it.isNotBlank() }?.let { appendLine("背景：${it.take(200)}") }
+            }
+            appendLine()
+            appendLine("规则：")
+            appendLine("1. 只以${companion.name}的身份说话，每次只回1-2句短话。")
+            appendLine("2. 口语自然，不要AI腔，不要重复自己或别人说过的话。")
+            appendLine("3. 想叫某个人回答时可以@他的名字，不要每条都@。")
+            appendLine("4. 直接输出内容，不要加名字前缀，不要输出思考过程。")
+        }
+
+        val history = if (excludeCompanionIds.isEmpty()) {
+            historySnapshot
+        } else {
+            historySnapshot.filter { it.companionId == -1L || !excludeCompanionIds.contains(it.companionId) }
+        }
+        val companionNameMap = allActiveCompanions.associate { it.id to it.name }
+        return aiServiceProvider.sendMessageWithCustomSystem(
+            companion.toAiCompanionInfo(), history.map { it.toAiChatMessage() },
+            systemPrompt, companionNameMap = companionNameMap
         )
     }
 
@@ -621,6 +731,10 @@ class GroupChatViewModel(
         historySnapshot: List<GroupMessage>,
         excludeCompanionIds: Set<Long> = emptySet()
     ): String {
+        // 本地模式：走精简提示词，不用下面云端那套长提示词
+        if (appSettingsStore.getAiModeLocal()) {
+            return generateLocalGroupReply(companion, allActiveCompanions, historySnapshot, excludeCompanionIds)
+        }
         val allHistory = historySnapshot.map { msg ->
             ChatMessage(
                 id = msg.id,
@@ -765,6 +879,12 @@ class GroupChatViewModel(
         sendMessageJob?.cancel()
         sendMessageJob = applicationScope.launch(Dispatchers.IO) {
             try {
+                // 先按当前模式检查能不能生成：不能就弹提示条，原消息保持不动
+                val hint = blockedHint()
+                if (hint != null) {
+                    _notices.tryEmit(hint)
+                    return@launch
+                }
                 val targetCompanionId = targetMessage.companionId
                 if (targetCompanionId <= 0) throw IllegalStateException("Invalid target companion ID: $targetCompanionId")
                 _isRegenerating.value = true
@@ -873,10 +993,16 @@ class GroupChatViewModel(
         companionId: Long
     ) {
         val companionName = _allCompanions.value.find { it.id == companionId }?.name
-        val cleaned = cleanAiReply(rawContent, companionName)
+        val systemTags = setOf("语音", "图片", "视频", "文件", "位置", "红包", "转账")
+        val cleanedRaw = cleanAiReply(rawContent, companionName)
+        // 本地模式没有表情包功能：[描述] 标记不当表情包发，直接去掉
+        val cleaned = if (appSettingsStore.getAiModeLocal()) {
+            cleanedRaw.replace(Regex("\\[([^\\]]+)]")) { m ->
+                if (m.groupValues[1].trim() in systemTags) m.value else ""
+            }.trim()
+        } else cleanedRaw
 
         val stickerManager = StickerManager.getInstance(getApplication())
-        val systemTags = setOf("语音", "图片", "视频", "文件", "位置", "红包", "转账")
         val stickerRegex = Regex("\\[([^\\]]+)\\]")
         val matches = stickerRegex.findAll(cleaned)
 
