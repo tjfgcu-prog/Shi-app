@@ -78,7 +78,7 @@ import kotlinx.coroutines.launch
  * 总设置页 — 收纳全部次要设置项，按功能领域分组。
  *
  *   0. 自己设定    — 我的信息、各角色专属设定
- *   1. 记忆与管理  — 记忆管理、上下文记忆、角色扮演设置（点进去选角色头像，设置该角色的角色扮演）
+ *   1. 记忆与管理  — 记忆管理、角色扮演设置（点进去选角色头像，设置该角色的角色扮演）
  *   2. AI 与互动  — AI、语音、线程、病娇模式
  *   3. 实时日志    — 应用所有日志集中在这里
  *   4. 外观与数据  — 主题模式、聊天背景、帧率、思考设置、Token 统计、数据备份
@@ -91,7 +91,6 @@ fun GeneralSettingsScreen(
     
     // 记忆与管理
     onMemoryClick: () -> Unit,
-    onContextMemoryClick: () -> Unit,
     // AI配置
     onSettingsClick: () -> Unit,
     // 外观
@@ -141,7 +140,6 @@ fun GeneralSettingsScreen(
             SolidMenuGroup(
                 items = listOf(
                     MenuItemData(Icons.Filled.Memory, stringResource(R.string.memory_management), stringResource(R.string.memory_management_desc), onMemoryClick),
-                    MenuItemData(Icons.Filled.Memory, stringResource(R.string.context_memory), stringResource(R.string.context_memory_desc), onContextMemoryClick),
                     MenuItemData(Icons.Filled.TheaterComedy, "角色扮演设置", "选择角色，设置剧情/恋爱比例、回复长度、状态卡和世界书", onRoleplaySettingsClick)
                 ),
                 isVisible = isVisible, delayMillis = 20
