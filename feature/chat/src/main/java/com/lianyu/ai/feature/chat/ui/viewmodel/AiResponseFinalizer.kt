@@ -57,6 +57,8 @@ private const val BREEZE_VOICE_CHUNK_MAX_CHARS = 80
  * @param turnState 单轮状态（表情包互斥、stale sticker）
  * @param chatTtsController TTS 控制器（自动朗读）
  * @param questionRegex 问句正则（追问触发判断）
+ *
+ * finalizeResponse 的 stickersEnabled：云端模式 true；本地模式 false（本地模式没有表情包功能）。
  */
 class AiResponseFinalizer(
     private val companionId: Long,
@@ -82,7 +84,8 @@ class AiResponseFinalizer(
         aiContent: String,
         reasoning: String?,
         userContentForMemory: String? = null,
-        logMessage: String = "AI response received"
+        logMessage: String = "AI response received",
+        stickersEnabled: Boolean = true
     ): Long {
         if (!reasoning.isNullOrBlank() && appSettingsStore.getShowReasoning()) {
             isReasoning.value = true
@@ -90,7 +93,8 @@ class AiResponseFinalizer(
         }
 
         val settings = chatDetailSettingsStore.getSettings(companionId)
-        val processedText = TextProcessor.processStickerTagsForSplit(aiContent, stickerManager, settings.stickerProbability) { sendStickerMessage(it) }
+        // 本地模式（stickersEnabled=false）不发表情包：不解析 [描述] 标记，也不按概率自动补发
+        val processedText = TextProcessor.processStickerTagsForSplit(aiContent, stickerManager, settings.stickerProbability, stickersEnabled) { sendStickerMessage(it) }
 
         // 分段发送：将AI回复拆分为多条短消息，模拟真人连续发送。
         // 人物设置里开了"消息合并"、或正在用 Breeze 语音（逐句合成太慢）时不拆，整条回复放在一个气泡里。

@@ -207,12 +207,14 @@ object TextProcessor {
         text: String,
         stickerManager: StickerManager,
         stickerProbability: Int,
+        stickersEnabled: Boolean = true,
         sendStickerMessage: suspend (StickerInfo) -> Long
     ): String {
         val sentStickers = mutableListOf<StickerInfo>()
 
         // 模式1：解析AI输出的 [描述] 标记（在原始 text 上匹配）
-        val matches = STICKER_REGEX.findAll(text).toList()
+        // stickersEnabled=false（本地模式）：不发表情包，标记只当普通文本清洗掉
+        val matches = if (stickersEnabled) STICKER_REGEX.findAll(text).toList() else emptyList()
         for (match in matches) {
             val desc = match.groupValues[1].trim()
             if (desc in SYSTEM_TAGS) continue
@@ -232,7 +234,7 @@ object TextProcessor {
         // 模式2：AI没有输出标记，根据概率随机发送
         // [P0 FIX] 只有当清洗后的文本仍有实质内容时才触发概率表情包
         // 避免文本被清空后只剩表情包的"只回复表情包"问题
-        if (sentStickers.isEmpty() && stickerProbability > 0 && cleanText.isNotBlank()) {
+        if (stickersEnabled && sentStickers.isEmpty() && stickerProbability > 0 && cleanText.isNotBlank()) {
             val allRules = stickerManager.getAllRules()
             if (allRules.isNotEmpty()) {
                 val random = kotlin.random.Random.nextInt(1, 101)

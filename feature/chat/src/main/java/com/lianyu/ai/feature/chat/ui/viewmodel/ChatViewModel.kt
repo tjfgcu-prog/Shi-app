@@ -41,6 +41,7 @@ import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.UserProfileProvider
 import com.lianyu.ai.network.ChatTypingState
+import com.lianyu.ai.network.LocalModelReply
 import com.lianyu.ai.network.tts.TtsService
 import com.lianyu.ai.network.tts.VoiceAudioStore
 
@@ -129,6 +130,13 @@ class ChatViewModel(
     private val appSettingsStore = AppSettingsStore(application)
     // [P1 FIX] 统一解析上下文设置，消除 ViewModel 中的硬编码上下文条数
     private val contextResolver = ChatContextResolver(appSettingsStore, chatRepository)
+
+    /**
+     * 全局 AI 模式（AI 页「云端或本地」开关）：true=本地，false=云端。
+     * 界面据此显隐「+」（表情包/相册）；回复生成严格跟随这个模式，互不回退。
+     */
+    val isLocalMode: StateFlow<Boolean> = appSettingsStore.aiModeLocalFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     // ── 领域类型转换辅助 ──
     private fun CompanionEntity.toAiCompanionInfo() = AiCompanionInfo(
@@ -219,7 +227,6 @@ class ChatViewModel(
 
     private val _availableApis = MutableStateFlow<List<ApiProviderInfo>>(emptyList())
     val availableApis: StateFlow<List<ApiProviderInfo>> = _availableApis.asStateFlow()
-    @Volatile private var _apisLoaded = false  // P2-15: 标记首次 DB 加载是否完成
 
     private val _currentApi = MutableStateFlow<ApiProviderInfo?>(null)
     val currentApi: StateFlow<ApiProviderInfo?> = _currentApi.asStateFlow()
@@ -452,7 +459,6 @@ class ChatViewModel(
 
                     val apiInfosList = apiInfos.toList()
                     _availableApis.value = apiInfosList
-                    if (!_apisLoaded) _apisLoaded = true  // P2-15: 首次加载完成
 
                     val activeConfig = apiConfigRepository.getActiveEnabledConfig()
                     if (activeConfig != null) {
@@ -489,19 +495,35 @@ class ChatViewModel(
         }
     }
 
-    private suspend fun isLocalModelEnabled(): Boolean {
+    /** 本地模型是否已启用（已加载）。只在本地模式下用来判断能不能生成。 */
+    private suspend fun isLocalModelReady(): Boolean {
         val provider = ServiceRegistry.get(LocalModelProvider::class.java) ?: return false
         return provider.isAvailable()
     }
 
+    /**
+     * 按当前全局模式检查能不能生成回复。
+     * 能返回 null；不能返回要弹出的提示语——用弹出提示条展示，不存进聊天记录。
+     */
+    private suspend fun blockedHint(): String? {
+        return if (appSettingsStore.getAiModeLocal()) {
+            if (isLocalModelReady()) null else "请先在 AI 页选择并启用本地模型"
+        } else {
+            if (apiConfigRepository.getActiveEnabledConfig() == null) "请先配置并启用可用的API" else null
+        }
+    }
+
+    /** 本地拼历史时，旧图片消息换成「[图片]」（图片消息的 content 是文件路径，不能直接喂给本地模型）。 */
+    private fun ChatMessage.localText(): String =
+        if (type == MessageType.IMAGE) "[图片]" else content
+
     private suspend fun generateWithLocalModel(
         companion: CompanionEntity,
         history: List<ChatMessage>,
-        stickerProbability: Int,
         ntpTimeEnabled: Boolean = false
     ): String {
         val sortedHistory = history.sortedBy { it.timestamp }
-        val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
+        val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.localText() ?: ""
         val innerThoughtEnabled = appSettingsStore.getInnerThoughtEnabled(companion.id)
 
         val name = companion.name
@@ -524,7 +546,7 @@ class ChatViewModel(
         val historyText = buildString {
             recentTurns.forEach { msg ->
                 val role = if (msg.isFromUser) "用户" else name
-                appendLine("$role：${msg.content}")
+                appendLine("$role：${msg.localText()}")
             }
         }.takeLast(2500)
 
@@ -581,20 +603,6 @@ class ChatViewModel(
                 appendLine("${7 + index}. $line")
             }
             appendLine("${7 + RolePromptProvider.getLocalModelRoleLines().size}. 情绪顺着上下文走，不要突然换情绪。")
-            if (stickerProbability > 0) {
-                val stickers = stickerManager.getAllStickers().take(10).mapNotNull {
-                    it.description?.takeIf { d -> d.isNotBlank() && d.length <= 20 } ?: it.name.takeIf { n -> n.isNotBlank() && n.length <= 20 }
-                }.distinct()
-                if (stickers.isNotEmpty()) {
-                    val probText = when {
-                        stickerProbability >= 80 -> "几乎每轮都发"
-                        stickerProbability >= 50 -> "经常发"
-                        stickerProbability >= 20 -> "偶尔发"
-                        else -> "很少发"
-                    }
-                    appendLine("${8 + RolePromptProvider.getLocalModelRoleLines().size}. 表情包：你${probText}表情包，格式为[名称]，可用：${stickers.joinToString(" ") { "[$it]" }}")
-                }
-            }
             appendLine("\n记住：你不是AI，你是活人。直接回复内容，不要输出思考过程。")
             // 只在用户真的问时间/日期时才注入。小模型会把"当前精确时间"当成要说的内容，
             // 无关问题也回答"今天12:15…"，再被历史放大成复读。
@@ -615,25 +623,8 @@ class ChatViewModel(
         // 临时诊断：查清模型输出异常的原因后删除这一行
         ChatDebugLog.log("[LOCAL-PROMPT] system=\n$systemPrompt\n---user=\n$localPrompt")
         // 小模型偶尔直接输出结束符，或只吐引号；清洗后为空就重试一次，避免用户看到"不说话"
-        val reply = cleanLocalReply(localProvider.generateResponse(prompt = localPrompt, context = systemPrompt), name)
-        return reply.ifBlank { cleanLocalReply(localProvider.generateResponse(prompt = localPrompt, context = systemPrompt), name) }
-    }
-
-    /**
-     * 清洗本地模型输出：去掉包裹引号、模仿历史格式带出的"名字："前缀，
-     * 丢弃空行以及模型替用户续写的"用户："行。
-     */
-    private fun cleanLocalReply(raw: String, name: String): String {
-        val quotes = charArrayOf('"', '“', '”')
-        return raw.lines()
-            .map { line ->
-                val s = line.trim()
-                val wrapped = s.length >= 2 && s.first() in quotes && s.last() in quotes
-                val unquoted = if (wrapped || s.count { it in quotes } == 1) s.trim(*quotes).trim() else s
-                unquoted.removePrefix("$name：").removePrefix("$name:").trim()
-            }
-            .filter { it.isNotEmpty() && !it.startsWith("用户：") }
-            .joinToString("\n")
+        val reply = LocalModelReply.clean(localProvider.generateResponse(prompt = localPrompt, context = systemPrompt), name)
+        return reply.ifBlank { LocalModelReply.clean(localProvider.generateResponse(prompt = localPrompt, context = systemPrompt), name) }
     }
 
     /**
@@ -655,10 +646,12 @@ class ChatViewModel(
         )
         applicationApiScope.launch(Dispatchers.IO) {
             chatRepository.sendMessage(userMessage)
-            
 
-            if (_availableApis.value.isEmpty()) {
-                _events.tryEmit(ChatUiEvent.Error("请先配置API：我 → AI → 添加密钥"))
+            // 按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），这条消息不入队
+            val hint = blockedHint()
+            if (hint != null) {
+                _events.tryEmit(ChatUiEvent.Error(hint))
+                return@launch
             }
             val result = messageQueue.trySend(content)
             ChatDebugLog.log("[ChatVM] trySend result=$result, queueDepth=${_queueDepth.value}")
@@ -683,30 +676,12 @@ class ChatViewModel(
         val content = if (batch.size == 1) batch[0] else batch.joinToString("\n")
         ChatDebugLog.log("[ChatVM] doSendMessage ENTER, batchSize=${batch.size}, mergedContent='${content.take(50)}', apis=${_availableApis.value.size}")
 
-        // 等待 API 配置加载完成，避免冷启动时序竞态
-        if (_availableApis.value.isEmpty() && !_apisLoaded) {
-            try {
-                withTimeoutOrNull(TimeoutBudgets.API_CONFIG_WAIT_MS) { _availableApis.first { it.isNotEmpty() } }
-            } catch (_: Exception) {}
-        }
-
-        // 无 API 时：仅做安全检查 + 提示，用户消息已在 sendMessage 中乐观存库显示
-        if (_availableApis.value.isEmpty() && !isLocalModelEnabled()) {
-            // 已选了 GGUF 文件但本进程还没加载（重启/被系统杀掉后会复位），给出准确提示
-            val hasGguf = !getApplication<Application>()
-                .getSharedPreferences("gguf_model_prefs", android.content.Context.MODE_PRIVATE)
-                .getString("gguf_file_uri", null).isNullOrBlank()
-            val tipMessage = ChatMessage(
-                companionId = companionId,
-                content = if (hasGguf) "本地模型还没加载：我 → AI → 点「加载并测试」" else "请先配置API：我 → AI → 添加密钥",
-                isFromUser = false,
-                timestamp = System.currentTimeMillis()
-            )
-            chatRepository.sendMessage(tipMessage)
+        // 排队期间模式或模型状态可能变了，这里再检查一次；
+        // 不能生成就弹提示条（用户消息已在 sendMessage 中乐观存库显示），不存进聊天记录
+        blockedHint()?.let { hint ->
+            _events.tryEmit(ChatUiEvent.Error(hint))
             return@doSendMessage
         }
-
-        
 
         // cancel已由消费者端统一处理（新批次开始时取消旧批次的AI Job），此处不再重复cancel
 
@@ -785,13 +760,15 @@ class ChatViewModel(
             }
 
             ChatDebugLog.log("[ChatVM] startAiResponse: companion loaded, calling AI service...")
+            // 严格跟随全局模式：本地模式只走本地模型，云端模式只走云端 API，互不回退
+            val localMode = appSettingsStore.getAiModeLocal()
             val aiResponse = if (imagePath != null) {
                 withTimeoutOrNull(TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS) {
                     aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, stickerProbability, ntpTimeEnabled)
                 } ?: throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
-            } else if (isLocalModelEnabled()) {
+            } else if (localMode) {
                 AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                    generateWithLocalModel(companion, history, stickerProbability, ntpTimeEnabled)
+                    generateWithLocalModel(companion, history, ntpTimeEnabled)
                 } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
             } else {
                 val historyForAi = history.toAiChatMessages()
@@ -816,7 +793,8 @@ class ChatViewModel(
                 userContentForMemory = userContentForMemory,
                 logMessage = if (batchMessageCount > 1) "AI batch response received (${batchMessageCount} msgs)"
                            else if (imagePath != null) "AI image response received"
-                           else "AI response received"
+                           else "AI response received",
+                stickersEnabled = !localMode  // 本地模式不发表情包
             )
         } catch (e: CancellationException) {
             SecureLog.e("ChatViewModel", "API call cancelled", e)
@@ -911,6 +889,12 @@ class ChatViewModel(
         // [P0 FIX] 重新生成也运行在应用级作用域，退出聊天后仍能完成。
         turnState.sendMessageJob = chatBackgroundScope.launch {
             turnState.reset()
+            // 先按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），原消息保持不动
+            val hint = blockedHint()
+            if (hint != null) {
+                _events.tryEmit(ChatUiEvent.Error(hint))
+                return@launch
+            }
             _isRegenerating.value = true
             try {
                 VoiceSynthQueue.discard(targetMessage.id)
@@ -920,15 +904,28 @@ class ChatViewModel(
                 val companion = _companionData.value
                     ?: throw IllegalStateException("Companion data is null")
                 val settings = chatDetailSettingsStore.getSettings(companionId)
-                val aiResponse = withTimeoutOrNull(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
-                    aiService.sendMessage(companion.toAiCompanionInfo(), allMessages.toAiChatMessages(), settings.stickerProbability, settings.ntpTimeEnabled)
-                } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
+                // 重新生成同样严格跟随全局模式
+                val localMode = appSettingsStore.getAiModeLocal()
+                val aiResponse = if (localMode) {
+                    AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
+                        generateWithLocalModel(companion, allMessages, settings.ntpTimeEnabled)
+                    } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
+                } else {
+                    withTimeoutOrNull(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
+                        aiService.sendMessage(companion.toAiCompanionInfo(), allMessages.toAiChatMessages(), settings.stickerProbability, settings.ntpTimeEnabled)
+                    } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
+                }
+                if (aiResponse.content.startsWith("[TOAST]")) {
+                    _events.tryEmit(ChatUiEvent.Error(aiResponse.content.removePrefix("[TOAST]")))
+                    return@launch
+                }
 
                 responseFinalizer.finalizeResponse(
                     aiContent = aiResponse.content,
                     reasoning = aiResponse.reasoningContent,
                     userContentForMemory = null,
-                    logMessage = "重新生成回复: 删除id=${targetMessage.id}"
+                    logMessage = "重新生成回复: 删除id=${targetMessage.id}",
+                    stickersEnabled = !localMode  // 本地模式不发表情包
                 )
             } catch (e: Exception) {
                 SecureLog.e("ChatViewModel", "regenerateMessage failed", e)
