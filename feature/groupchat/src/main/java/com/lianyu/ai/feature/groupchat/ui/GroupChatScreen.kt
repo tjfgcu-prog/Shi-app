@@ -162,6 +162,19 @@ fun GroupChatScreen(
     var showExtensionPanel by remember { mutableStateOf(false) }
     var showStickerPanel by remember { mutableStateOf(false) }
 
+    // 全局 AI 模式：本地模式没有表情包和相册，输入栏不显示「+」；切到本地模式时已展开的面板一并收起
+    val isLocalMode by viewModel.isLocalMode.collectAsState()
+    // 提示语（没配置 API / 没启用本地模型）用弹出提示条展示，不存进群聊记录
+    LaunchedEffect(Unit) {
+        viewModel.notices.collect { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(isLocalMode) {
+        if (isLocalMode) {
+            showExtensionPanel = false
+            showStickerPanel = false
+        }
+    }
+
     
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -349,7 +362,7 @@ fun GroupChatScreen(
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                StickerPanel(
+                if (!isLocalMode) StickerPanel(
                     isVisible = showStickerPanel,
                     onStickerClick = { sticker ->
                         viewModel.sendUserSticker(sticker)
@@ -371,7 +384,7 @@ fun GroupChatScreen(
                     }
                 )
 
-                ChatInputExtensionPanel(
+                if (!isLocalMode) ChatInputExtensionPanel(
                     isVisible = showExtensionPanel,
                     onAlbumClick = { handleAlbumClick() },
                     onStickerClick = {
@@ -392,21 +405,23 @@ fun GroupChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // 加号按钮
-                        IconButton(
-                            onClick = {
-                                showExtensionPanel = !showExtensionPanel
-                                showStickerPanel = false
-                                showMentionPicker = false
-                            },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = "更多功能",
-                                tint = if (showExtensionPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
+                        // 加号按钮（本地模式不显示）
+                        if (!isLocalMode) {
+                            IconButton(
+                                onClick = {
+                                    showExtensionPanel = !showExtensionPanel
+                                    showStickerPanel = false
+                                    showMentionPicker = false
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "更多功能",
+                                    tint = if (showExtensionPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
 
                         // @艾特按钮
