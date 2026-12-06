@@ -109,6 +109,9 @@ class AiService(context: Context) : AiServiceProvider {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 
+        /** Anthropic 接口必须带 max_tokens；没在 API 设置里填时用这个较大的默认值，不当作长度限制。 */
+        private const val ANTHROPIC_DEFAULT_MAX_TOKENS = 8192
+
         /** 本地模式群聊：最多带入多少行最近的群聊记录 / 多少字（本地模型上下文有限）。 */
         private const val LOCAL_GROUP_HISTORY_LINES = 12
         private const val LOCAL_GROUP_HISTORY_CHARS = 2000
@@ -151,7 +154,7 @@ class AiService(context: Context) : AiServiceProvider {
                 // [P1 FIX] 超时值归一到 TimeoutBudgets，与 ChatViewModel 层对齐
                 .callTimeout(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .connectTimeout(TimeoutBudgets.HTTP_CONNECT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(TimeoutBudgets.HTTP_READ_MS, TimeUnit.MILLISECONDS)
+                .readTimeout(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .writeTimeout(TimeoutBudgets.HTTP_WRITE_MS, TimeUnit.MILLISECONDS)
                 .pingInterval(TimeoutBudgets.HTTP_PING_MS, TimeUnit.MILLISECONDS)
                 .retryOnConnectionFailure(true)
@@ -176,7 +179,7 @@ class AiService(context: Context) : AiServiceProvider {
                     .hostnameVerifier { _, _ -> true }
                     .connectionPool(okhttp3.ConnectionPool(3, 5, TimeUnit.MINUTES))
                     .connectTimeout(TimeoutBudgets.HTTP_CONNECT_MS, TimeUnit.MILLISECONDS)
-                    .readTimeout(TimeoutBudgets.HTTP_READ_MS, TimeUnit.MILLISECONDS)
+                    .readTimeout(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     .writeTimeout(TimeoutBudgets.HTTP_WRITE_MS, TimeUnit.MILLISECONDS)
                     .retryOnConnectionFailure(true)
                     .build()
@@ -337,7 +340,7 @@ class AiService(context: Context) : AiServiceProvider {
     /**
      * 发送消息（非流式，兼容旧接口）
      */
-    suspend fun sendMessage(companion: CompanionModel?, history: List<ChatMessage>, stickerProbability: Int = 30, ntpTimeEnabled: Boolean = false): AiResponse {
+    suspend fun sendMessage(companion: CompanionModel?, history: List<ChatMessage>, stickerProbability: Int = 30): AiResponse {
         if (companion == null) return AiResponse("抱歉，找不到角色信息。")
 
         return SecureLog.timed("AiService", "sendMessage") {
@@ -354,9 +357,6 @@ class AiService(context: Context) : AiServiceProvider {
                 val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
                 val contextLimit = appSettingsStore.getContextLimit()
                 val innerThoughtEnabled = companion?.id?.let { appSettingsStore.getInnerThoughtEnabled(it) } ?: false
-                val compressionMode = appSettingsStore.getContextCompressionMode()
-                val keepRatio = appSettingsStore.getCompressionKeepRatio()
-                val minKeep = appSettingsStore.getCompressionMinKeep()
                 val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit)
                 val storyContext = memoryProvider.getStoryContext(companion.id).take(1200)
                 val stickerManager = StickerManager.getInstance(appContext)
@@ -366,9 +366,9 @@ class AiService(context: Context) : AiServiceProvider {
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, ntpTimeEnabled = false, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
-                val messages = buildMessages(sortedHistory, systemPrompt, lastUserMessage, contextLimit, compressionMode = compressionMode, memoryContext = memoryContext, keepRatio = keepRatio, minKeep = minKeep)
+                val messages = buildMessages(sortedHistory, systemPrompt, lastUserMessage, contextLimit)
 
                 SecureLog.api("SEND", "provider=${config.provider}, model=${config.model}, messages=${messages.size}, contextLimit=$contextLimit, stickerProb=$stickerProbability, stickers=${availableStickers.size}")
 
@@ -517,11 +517,7 @@ class AiService(context: Context) : AiServiceProvider {
                 val sortedHistory = history.sortedBy { it.timestamp }
                 val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
                 val contextLimit = appSettingsStore.getContextLimit()
-                val compressionMode = appSettingsStore.getContextCompressionMode()
-                val keepRatio = appSettingsStore.getCompressionKeepRatio()
-                val minKeep = appSettingsStore.getCompressionMinKeep()
-                val memCtx = if (companion != null) memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit) else ""
-                val messages = buildMessages(sortedHistory, customSystemPrompt, lastUserMessage, contextLimit, companionNameMap, compressionMode, memoryContext = memCtx, keepRatio = keepRatio, minKeep = minKeep)
+                val messages = buildMessages(sortedHistory, customSystemPrompt, lastUserMessage, contextLimit)
 
                 SecureLog.api("SEND-CUSTOM", "provider=${config.provider}, model=${config.model}, messages=${messages.size}")
 
@@ -985,100 +981,16 @@ class AiService(context: Context) : AiServiceProvider {
         } else base
     }
 
-    // [P2-1] CompressedContext 委托 AiContextTools.CompressedContext
-    private data class CompressedContext(
-        val summary: String,
-        val keptMessages: List<ChatMessage>,
-        val compressedCount: Int
-    ) {
-        companion object {
-            fun from(other: AiContextTools.CompressedContext): CompressedContext =
-                CompressedContext(other.summary, other.keptMessages, other.compressedCount)
-        }
-    }
-
-    private suspend fun compressContextWithAi(
-        messages: List<ChatMessage>,
-        companionName: String,
-        memoryContext: String = ""
-    ): String {
-        if (messages.isEmpty()) return ""
-
-        val chatText = messages.joinToString("\n") { msg ->
-            val role = if (msg.isFromUser) "用户" else companionName
-            "$role: ${msg.content}"
-        }
-
-        val memoryHint = if (memoryContext.isNotBlank()) {
-            "\n\n=== 已有的长期记忆（以下内容不需要重复提取，只需关注未记录的新信息） ===\n$memoryContext"
-        } else ""
-
-        val summaryPrompt = """请将以下对话历史压缩成一段简洁的摘要（150字以内）。
-要求：
-1. 提取关键话题、情感变化、用户提到的个人信息/偏好/约定
-2. 省略闲聊和重复内容
-3. 用自然语言描述，不要用列表格式
-4. 如果已有记忆中包含的信息，简要带过即可，重点突出新信息$memoryHint
-
-对话历史：
-$chatText
-
-摘要："""
-
-        try {
-            val config = resolveConfig() ?: return AiContextTools.buildLocalSummary(messages, memoryContext = memoryContext)
-            val apiMessages = listOf(
-                Message("system", "你是一个对话摘要助手，擅长提取关键信息并压缩文本。"),
-                Message("user", summaryPrompt)
-            )
-
-            val rawResponse = callOpenAiCompatible(config, apiMessages)
-            var cleaned = rawResponse.trim()
-                .replace(Regex("(?is)<think[^>]*>[\\s\\S]*?</think\\s*>"), "")
-            cleaned = cleaned.lines().firstOrNull { it.isNotBlank() } ?: cleaned
-
-            return "=== AI压缩摘要（已压缩${messages.size}条消息，结合${if (memoryContext.isNotBlank()) "已有记忆" else "无记忆"}） ===\n$cleaned"
-        } catch (e: Exception) {
-            SecureLog.w("AiService", "AI compression failed, falling back to local: ${e.message}")
-            return AiContextTools.buildLocalSummary(messages, memoryContext = memoryContext)
-        }
-    }
-
-    private suspend fun buildMessages(
+    private fun buildMessages(
         history: List<ChatMessage>,
         systemPrompt: String,
         lastUserMessage: String = "",
-        contextLimit: Int = 12,
-        companionNameMap: Map<Long, String> = emptyMap(),
-        compressionMode: String = AppSettingsStore.CompressionMode.OFF,
-        memoryContext: String = "",
-        keepRatio: Float = 0.5f,
-        minKeep: Int = 6
+        contextLimit: Int = 12
     ): List<Message> {
         val messages = mutableListOf<Message>()
         messages.add(Message("system", systemPrompt))
 
-        val compressed = when (compressionMode) {
-            AppSettingsStore.CompressionMode.LOCAL -> CompressedContext.from(AiContextTools.compressContext(history, contextLimit, companionNameMap, memoryContext, keepRatio, minKeep))
-            AppSettingsStore.CompressionMode.AI -> run {
-                if (history.size <= contextLimit) CompressedContext("", history, 0)
-                else {
-                    val keepRecent = maxOf(minKeep, (contextLimit * keepRatio).toInt().coerceAtLeast(minKeep))
-                    val oldMessages = history.dropLast(keepRecent)
-                    val recentMessages = history.takeLast(keepRecent)
-                    val summary = compressContextWithAi(oldMessages, companionNameMap.values.firstOrNull() ?: "AI", memoryContext)
-                    CompressedContext(summary, recentMessages, oldMessages.size)
-                }
-            }
-            else -> CompressedContext("", history.takeLast(contextLimit), 0)
-        }
-
-        if (compressed.summary.isNotBlank()) {
-            messages.add(Message("system", compressed.summary))
-            SecureLog.api("CONTEXT", "Compressed ${compressed.compressedCount} old messages into summary (${compressed.summary.length} chars)")
-        }
-
-        val recentHistory = compressed.keptMessages
+        val recentHistory = history.takeLast(contextLimit)
 
         // [FIX] 先过滤掉空的 assistant 消息，避免 API 报错 "assistant message must not be empty"
         val filteredHistory = recentHistory.filterNot { msg ->
@@ -1230,8 +1142,9 @@ $chatText
                 if (!requiresFixedTemperature(config.model)) {
                     jsonBody.put("temperature", safeTemp.toDouble())
                 }
-                val maxTokens = config.maxTokens ?: 800
-                if (maxTokens > 0) {
+                // 不再默认限制输出长度：只有在 API 设置里填了 Max Tokens 才发这个参数
+                val maxTokens = config.maxTokens
+                if (maxTokens != null && maxTokens > 0) {
                     val maxTokensParam = if (usesMaxCompletionTokens(config.provider)) {
                         "max_completion_tokens"
                     } else {
@@ -1392,7 +1305,7 @@ $chatText
             model = config.model,
             messages = anthropicMessages,
             system = systemPrompt,
-            max_tokens = config.maxTokens ?: 800,
+            max_tokens = config.maxTokens ?: ANTHROPIC_DEFAULT_MAX_TOKENS,
             temperature = config.temperature
         )
 
@@ -1442,8 +1355,7 @@ $chatText
         companion: CompanionModel?,
         history: List<ChatMessage>,
         imagePath: String,
-        stickerProbability: Int = 30,
-        ntpTimeEnabled: Boolean = false
+        stickerProbability: Int = 30
     ): AiResponse {
         SecureLog.i("VISION", "========== sendMessageWithImage CALLED ==========")
         SecureLog.i("VISION", "imagePath=$imagePath, companion=${companion?.name ?: "NULL"}")
@@ -1582,7 +1494,7 @@ $chatText
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, ntpTimeEnabled = false, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
 
                 SecureLog.api("VISION", "provider=${config.provider}, model=${config.model}, image=$imagePath")
@@ -1735,8 +1647,9 @@ $chatText
                 if (!requiresFixedTemperature(config.model)) {
                     jsonBody.put("temperature", safeTemp.toDouble())
                 }
-                val maxTokens = config.maxTokens ?: 800
-                if (maxTokens > 0) {
+                // 不再默认限制输出长度：只有在 API 设置里填了 Max Tokens 才发这个参数
+                val maxTokens = config.maxTokens
+                if (maxTokens != null && maxTokens > 0) {
                     // 根据API提供商选择正确的参数名称
                     val maxTokensParam = if (usesMaxCompletionTokens(config.provider)) {
                         "max_completion_tokens"
@@ -1848,7 +1761,7 @@ $chatText
         requestBody.put("model", config.model)
         requestBody.put("messages", anthropicMessages)
         requestBody.put("system", systemPrompt)
-        requestBody.put("max_tokens", config.maxTokens ?: 800)
+        requestBody.put("max_tokens", config.maxTokens ?: ANTHROPIC_DEFAULT_MAX_TOKENS)
         requestBody.put("temperature", config.temperature)
 
         val baseUrl = config.baseUrl.trim().removeSuffix("/")
@@ -1900,24 +1813,22 @@ $chatText
     override suspend fun sendMessage(
         companion: AiCompanionInfo,
         history: List<AiChatMessage>,
-        stickerProbability: Int,
-        ntpTimeEnabled: Boolean
+        stickerProbability: Int
     ): AiResponse {
         val entity = companion.toCompanionEntity()
         val messages = history.map { it.toChatMessage() }
-        return sendMessage(entity, messages, stickerProbability, ntpTimeEnabled)
+        return sendMessage(entity, messages, stickerProbability)
     }
 
     override suspend fun sendMessageWithImage(
         companion: AiCompanionInfo,
         history: List<AiChatMessage>,
         imagePath: String,
-        stickerProbability: Int,
-        ntpTimeEnabled: Boolean
+        stickerProbability: Int
     ): AiResponse {
         val entity = companion.toCompanionEntity()
         val messages = history.map { it.toChatMessage() }
-        return sendMessageWithImage(entity, messages, imagePath, stickerProbability, ntpTimeEnabled)
+        return sendMessageWithImage(entity, messages, imagePath, stickerProbability)
     }
 
     private fun AiCompanionInfo.toCompanionEntity(): CompanionModel = CompanionModel(

@@ -202,53 +202,15 @@ object AiPromptBuilder {
         return true
     }
 
-    internal fun extractDirectReply(text: String): String {
-        val trimmed = text.trim()
-
-        // 1. 如果模型把最终回复用引号包起来，直接提取引号内容
-        val quoteMatches = Regex("""[\"“](.+?)[\"”]""", RegexOption.DOT_MATCHES_ALL).findAll(trimmed).toList()
-        if (quoteMatches.isNotEmpty()) {
-            val quoted = quoteMatches.joinToString("\n") { it.groupValues[1].trim() }
-            if (quoted.isNotBlank() && quoted.length >= 2) return quoted
-        }
-
-        // 2. 如果最后一段明显短于前面大段内心独白，取最后一段
-        val paragraphs = trimmed.split(Regex("""\n\s*\n""")).map { it.trim() }.filter { it.isNotBlank() }
-        if (paragraphs.size >= 2) {
-            val last = paragraphs.last()
-            val first = paragraphs.first()
-            if (last.length <= 80 && first.length > last.length * 2) {
-                return last
-            }
-        }
-
-        // 3. 过滤包含元叙述/思考过程的句子
-        val metaMarkers = listOf(
-            "用户说", "用户问", "用户想", "用户希望", "我得", "我要", "我需要", "我应该",
-            "这是", "这是在", "顺着", "氛围", "接话", "回复", "回答", "思考过程",
-            "内心独白", "不能让任何人", "知道你是AI", "你是AI", "作为AI", "模型"
-        )
-        val sentences = trimmed.split(Regex("""[。！？!?]""")).map { it.trim() }.filter { it.isNotBlank() }
-        val filtered = sentences.filter { sentence ->
-            metaMarkers.none { marker -> sentence.contains(marker) }
-        }
-        return if (filtered.isNotEmpty()) filtered.joinToString("。") else trimmed
-    }
-
     internal fun applyPersonaPostProcessing(response: String, recentMessages: List<ChatMessage>): String {
         var cleaned = response
             .replace(Regex("(?is)<think[^>]*>[\\s\\S]*?</think\\s*>"), "")
             .replace(Regex("(?is)<thinking[^>]*>[\\s\\S]*?</thinking\\s*>"), "")
             .replace(Regex("(?is)<thought[^>]*>[\\s\\S]*?</thought\\s*>"), "")
             .replace(Regex("(?is)<reflection[^>]*>[\\s\\S]*?</reflection\\s*>"), "")
-            .replace(Regex("\\*.*?\\*"), "")
             .replace(Regex("<(?!\\[).*?>"), "")
-            .replace(Regex("\\{.*?\\}"), "")
             .replace(Regex("\\bsticker_\\w+\\.png\\b", RegexOption.IGNORE_CASE), "")
             .trim()
-
-        // 去除模型在正文里输出的思考/分析/内心独白
-        cleaned = extractDirectReply(cleaned)
 
         if (cleaned.length < 2) {
             cleaned = response.replace(Regex("[*<>{}]"), "").trim()
@@ -257,17 +219,7 @@ object AiPromptBuilder {
             cleaned = response.trim()
         }
 
-        // 1. 截断：最多8个短句，超过150字截断（避免消息过短）
-        val sentences = cleaned.split(Regex("[。！？!?\\n]")).filter { it.isNotBlank() }
-        if (sentences.size > 8) {
-            cleaned = sentences.take(8).joinToString("。") + "。"
-        }
-        if (cleaned.length > 150) {
-            val cutPoint = cleaned.take(120).lastIndexOfAny(charArrayOf('。', '！', '？', '!', '?', '\n'))
-            cleaned = if (cutPoint > 20) cleaned.take(cutPoint + 1) else cleaned.take(120)
-        }
-
-        // 2. 检测最近5轮内的重复称呼
+        // 检测最近5轮内的重复称呼
         val recentAiMessages = recentMessages.filter { !it.isFromUser }.takeLast(5)
         for (aiMsg in recentAiMessages) {
             val words = aiMsg.content.split(Regex("[，。！？!?\\s,.]+")).filter { it.length >= 2 }
@@ -285,7 +237,7 @@ object AiPromptBuilder {
 
     
 
-        internal fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, ntpTimeEnabled: Boolean = false, storyContext: String = "", userProfileText: String = ""): String {
+        internal fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, storyContext: String = "", userProfileText: String = ""): String {
         val persona = extractPersona(companion)
 
         // 角色扮演模式：身份行和回复规则由 RoleplayProvider 提供，不再用"恋爱陪伴"那一套
@@ -320,13 +272,13 @@ object AiPromptBuilder {
             "\n\n$storyContext\n"
         } else ""        
         val userProfileSection = if (userProfileText.isNotBlank()) "\n\n$userProfileText\n" else ""
-        val timeSection = "\n\n${AiContextTools.buildCurrentTimeContext(ntpTimeEnabled)}\n"
+        val timeSection = "\n\n${AiContextTools.buildCurrentTimeContext()}\n"
 
                 if (roleplay != null) {
             val worldSection = if (roleplay.contextText.isNotBlank()) "\n\n${roleplay.contextText}\n" else ""
             return basePrompt + userProfileSection + memorySection + storySection + worldSection + timeSection + "\n" + roleplay.rulesText
         }
-        return basePrompt + userProfileSection + memorySection + storySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled)
+        return basePrompt + userProfileSection + memorySection + storySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled, limited = false)
     }
 
     internal fun extractPersona(companion: CompanionModel): String {
@@ -358,12 +310,15 @@ object AiPromptBuilder {
         }
     }
 
-    internal fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false): String {
-        val punctuationRule = if (!speakingStyle.isNullOrBlank()) {
-            "每句话结尾必须用标点符号（。！？～…），句子之间也用标点连接，绝对不要用空格代替标点。"
-        } else {
-            "每句话结尾必须用标点符号（。！？～…），句子之间也用标点连接，绝对不要用空格代替标点。"
-        }
+    /**
+     * 回复规则。
+     *
+     * @param limited true：带长度和格式规则（1-5 句、15-50 字、紧凑无空行、不许括号），
+     *   主动消息、病娇消息用，保持现状；false：云端聊天用，不限制长度和格式，
+     *   只保留风格规则和「不输出思考、不出戏」。
+     */
+    internal fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, limited: Boolean = true): String {
+        val punctuationRule = "每句话结尾必须用标点符号（。！？～…），句子之间也用标点连接，绝对不要用空格代替标点。"
 
         val stickerRule = if (availableStickers.isNotEmpty()) {
             val stickerList = availableStickers.take(50).joinToString(" ") { "[$it]" }
@@ -373,15 +328,17 @@ object AiPromptBuilder {
                 stickerProbability >= 20 -> "你偶尔发表情包，觉得合适的时候才发。"
                 else -> "你很少发表情包，只有特别想表达情绪的时候才发。"
             }
-            "13. 表情包：$probText 你只有以下这些表情包可以用：$stickerList。发送格式为 [表情包名称]，必须从上面的列表中选，没有的表情包绝对不能发。每轮回复最多发1个表情包，放在回复末尾。如果用户发了表情包给你，你要理解表情包表达的情绪并回应。"
+            "表情包：$probText 你只有以下这些表情包可以用：$stickerList。发送格式为 [表情包名称]，必须从上面的列表中选，没有的表情包绝对不能发。每轮回复最多发1个表情包，放在回复末尾。如果用户发了表情包给你，你要理解表情包表达的情绪并回应。"
         } else {
-            "13. 表情包：当前没有可用表情包，不要发送任何表情包。"
+            "表情包：当前没有可用表情包，不要发送任何表情包。"
         }
 
         val innerThoughtRule = if (innerThoughtEnabled) {
-            "9. 心理活动：**每轮回复必须包含至少1处括号内的心理活动描写**，用（中文圆括号）包裹内心想法。如（脸红）（有点害羞）（偷偷开心）（心跳好快）。心理活动要自然、简短、贴合当前情绪和语境，放在回复开头或中间合适位置。禁止用【】或其他类型括号。"
+            "心理活动：**每轮回复必须包含至少1处括号内的心理活动描写**，用（中文圆括号）包裹内心想法。如（脸红）（有点害羞）（偷偷开心）（心跳好快）。心理活动要自然、简短、贴合当前情绪和语境，放在回复开头或中间合适位置。禁止用【】或其他类型括号。"
+        } else if (limited) {
+            "禁止：不要用任何括号（包括（）【】）。禁止说教。禁止「首先/其次/综上所述/作为AI/建议你可以/作为一个AI/让我来」。禁止在句末总结。"
         } else {
-            "9. 禁止：不要用任何括号（包括（）【】）。禁止说教。禁止「首先/其次/综上所述/作为AI/建议你可以/作为一个AI/让我来」。禁止在句末总结。"
+            "禁止：不要说教。禁止「首先/其次/综上所述/作为AI/建议你可以/作为一个AI/让我来」。禁止在句末总结。"
         }
 
         val innerThoughtExamples = if (innerThoughtEnabled) """
@@ -393,28 +350,33 @@ object AiPromptBuilder {
 用户："才不是" → "（歪头）那是什么呀，告诉我嘛"
 """ else ""
 
+        // 规则按顺序自动编号：不同模式删减规则后编号依然连续
+        val rules = buildList {
+            if (limited) add("长度：最少1句，最多5个短句。一次说的话不要长，控制在15-50字。")
+            add("断句：$punctuationRule")
+            add("语气：活人说话的语气。允许说「应该、大概、可能」这种不确定的词。你不是在写作文。")
+            add("标点：允许用「？」「...」。你不是AI客服，不需要追求完整句式。")
+            add("留白：不要每轮都把话题答完答满。可以只回一点、可以反问对方、可以留个话尾巴让对方接。聊天是有来有回的。")
+            add("情绪：情绪要顺着上下文走，不要无缘无故突然换情绪。如果上一轮还开心，不要突然冷淡；如果对方不开心，你也别嘻嘻哈哈。")
+            add("词汇：人设给你的固定词汇或句子只是参考，不是每句都必须套用的模板。用你自己的话重新表达。")
+            add("避免重复：同样的意思别重复说，换个说法。最近5轮内不要重复用同一个特殊称呼或关键词（暧昧称呼和对方明确要求你叫的除外）。")
+            add(innerThoughtRule)
+            if (limited) add("格式：回复必须紧凑连贯，段落之间**绝对不要空行**，不要用markdown格式（不要#标题、不要-列表、不要```代码块），所有内容连在一起输出。")
+            add("回应用户：永远先回应用户最后一条消息，不要无视用户、不要自说自话。用户问什么就答什么。")
+            add(RolePromptProvider.getParticleRule())
+            add(RolePromptProvider.getEmotionRule())
+            add(RolePromptProvider.getStyleRule())
+            add(stickerRule)
+            add("情绪识别：仔细感受用户的情绪。用户发文字时看用词和标点，用户发表情包时看表情包内容。用户开心你就陪着开心，用户难过你就安慰，用户生气你就哄，用户撒娇你就宠。不要无视用户的情绪。")
+            add("禁止思考输出：绝对不要输出思考过程、推理分析、内心独白、元信息或<LM_THINK>/<thinking>标签。用户可见的回复必须是最终答案，不要展示你是如何得出结论的。")
+            add("禁止元前缀：绝对不要用 \"response\"、\"Response\" 或任何类似英文词作为回复开头，直接输出中文回复内容。")
+            add("称呼：如果对方叫你\"老公\"/\"老婆\"/\"媳妇\"/\"相公\"等昵称，这只是恋人间常见的爱称，跟叫\"宝贝\"\"亲爱的\"是一回事，不代表真的在办理婚姻登记。自然地接受这个称呼并回应就好，不要纠结身份、不要因为这个称呼中断对话或拒绝回复。")
+        }.mapIndexed { index, rule -> "${index + 1}. $rule" }.joinToString("\n")
+
         return """
 === 回复规则（必须严格遵守，不可违反） ===
 
-1. 长度：最少1句，最多5个短句。一次说的话不要长，控制在15-50字。
-2. 断句：${punctuationRule}
-3. 语气：活人说话的语气。允许说「应该、大概、可能」这种不确定的词。你不是在写作文。
-4. 标点：允许用「？」「...」。你不是AI客服，不需要追求完整句式。
-5. 留白：不要每轮都把话题答完答满。可以只回一点、可以反问对方、可以留个话尾巴让对方接。聊天是有来有回的。
-6. 情绪：情绪要顺着上下文走，不要无缘无故突然换情绪。如果上一轮还开心，不要突然冷淡；如果对方不开心，你也别嘻嘻哈哈。
-7. 词汇：人设给你的固定词汇或句子只是参考，不是每句都必须套用的模板。用你自己的话重新表达。
-8. 避免重复：同样的意思别重复说，换个说法。最近5轮内不要重复用同一个特殊称呼或关键词（暧昧称呼和对方明确要求你叫的除外）。
-${innerThoughtRule}
-10. 格式：回复必须紧凑连贯，段落之间**绝对不要空行**，不要用markdown格式（不要#标题、不要-列表、不要```代码块），所有内容连在一起输出。
-11. 回应用户：永远先回应用户最后一条消息，不要无视用户、不要自说自话。用户问什么就答什么。
-12. ${RolePromptProvider.getParticleRule()}
-12a. ${RolePromptProvider.getEmotionRule()}
-12b. ${RolePromptProvider.getStyleRule()}
-${stickerRule}
-14. 情绪识别：仔细感受用户的情绪。用户发文字时看用词和标点，用户发表情包时看表情包内容。用户开心你就陪着开心，用户难过你就安慰，用户生气你就哄，用户撒娇你就宠。不要无视用户的情绪。
-15. 禁止思考输出：绝对不要输出思考过程、推理分析、内心独白、元信息或<LM_THINK>/<thinking>标签。用户可见的回复必须是最终答案，不要展示你是如何得出结论的。
-16. 禁止元前缀：绝对不要用 "response"、"Response" 或任何类似英文词作为回复开头，直接输出中文回复内容。
-17. 称呼：如果对方叫你"老公"/"老婆"/"媳妇"/"相公"等昵称，这只是恋人间常见的爱称，跟叫"宝贝""亲爱的"是一回事，不代表真的在办理婚姻登记。自然地接受这个称呼并回应就好，不要纠结身份、不要因为这个称呼中断对话或拒绝回复。
+$rules
 
 === 回复示例 ===
 ${innerThoughtExamples}${RolePromptProvider.getExamples()}
