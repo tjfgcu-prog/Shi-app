@@ -325,9 +325,18 @@ class GroupChatViewModel(
         }
     }
 
+    /**
+     * 群聊带入的历史条数：云端跟随「对话上下文条数」，不再固定 20 条；
+     * 本地模式沿用固定窗口（本地模型上下文有限）。
+     */
+    private suspend fun groupContextWindow(): Int =
+        if (appSettingsStore.getAiModeLocal()) ChatConstants.GROUP_CHAT_CONTEXT_WINDOW
+        else appSettingsStore.getContextLimit()
+
     private suspend fun getRecentHistorySnapshot(): List<GroupMessage> {
+        val window = groupContextWindow()
         return withContext(Dispatchers.IO) {
-            groupMessageRepository.getMessagesForGroup(groupId).first().takeLast(ChatConstants.GROUP_CHAT_CONTEXT_WINDOW)
+            groupMessageRepository.getMessagesForGroup(groupId).first().takeLast(window)
         }
     }
 
@@ -359,7 +368,8 @@ class GroupChatViewModel(
         val isolatedHistory = buildIsolatedHistorySnapshot(
             baseHistorySnapshot = baseHistorySnapshot,
             currentCompanionId = companion.id,
-            repliedSoFar = repliedIds.keys.toSet()
+            repliedSoFar = repliedIds.keys.toSet(),
+            window = groupContextWindow()
         )
 
         val rawReply = generateIsolatedAiReply(
@@ -461,7 +471,7 @@ class GroupChatViewModel(
             appendLine("- 可以@别人来点名或接话，但不要每条都@")
             appendLine("- 不要重复自己说过的话，也不要复述别人的话")
             appendLine("- 不知道说什么就发个表情包、或者简单回应一句")
-            appendLine("- 禁止：思考过程、内心独白、分析、总结、括号说明、AI式回复")
+            appendLine("- 禁止：思考过程、内心独白、分析、总结、AI式回复")
             val persona = companion.personality.trim()
             if (persona.length >= 20) {
                 appendLine(persona)
@@ -536,7 +546,8 @@ class GroupChatViewModel(
     private fun buildIsolatedHistorySnapshot(
         baseHistorySnapshot: List<GroupMessage>,
         currentCompanionId: Long,
-        repliedSoFar: Set<Long>
+        repliedSoFar: Set<Long>,
+        window: Int
     ): List<GroupMessage> {
         val filtered = baseHistorySnapshot.filter { msg ->
             msg.companionId == -1L || msg.companionId == currentCompanionId || repliedSoFar.contains(msg.companionId)
@@ -550,7 +561,7 @@ class GroupChatViewModel(
             }
         }
 
-        return enhanced.takeLast(ChatConstants.GROUP_CHAT_CONTEXT_WINDOW)
+        return enhanced.takeLast(window)
     }
 
     private fun calculateSpeakingPriority(
@@ -814,16 +825,9 @@ class GroupChatViewModel(
             appendLine("2. 像真人一样自然聊天：口语化、语气词、表情符号、网络用语")
             appendLine("3. **积极互动**：主动接话题、回应别人、发表情、分享想法")
             appendLine("4. **善用@功能**：想让人回答问题时@他，接别人话茬时也可以@，被@了要优先回")
-            appendLine("5. ***最重要：每次只说1-2句话，最多30字！***")
-            appendLine("6. 群聊是碎片化的，不要写长段落，像微信聊天一样一条一条发")
-            appendLine("7. 不知道说什么就简单回应一句或发表情包")
-            appendLine("8. 绝对禁止：思考过程、内心独白、分析总结、括号说明、AI式回复")
-            appendLine("9. 可以模仿真人的说话习惯（如口头禅），但保持自己的人设不变")
-            appendLine()
-            appendLine("=== 回复示例（必须遵守长度） ===")
-            appendLine("❌ 错误（太长）：噗，林梓涵你这说的什么呀😂脚踏两只船可不是什么好比喻呢")
-            appendLine("✅ 正确（短句）：噗你这说的啥呀😂")
-            appendLine("✅ 正确（短句）：脚踏两只船可不是好比喻~")
+            appendLine("5. 不知道说什么就简单回应一句或发表情包")
+            appendLine("6. 绝对禁止：思考过程、内心独白、分析总结、AI式回复")
+            appendLine("7. 可以模仿真人的说话习惯（如口头禅），但保持自己的人设不变")
             appendLine()
             appendLine(groupContextBlock)
             if (mentionContextBlock.isNotBlank()) {
