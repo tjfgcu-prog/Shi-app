@@ -54,6 +54,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.lianyu.ai.uicommon.component.rememberHorizontalSwipeGuard
+import com.lianyu.ai.uicommon.component.SummarizingNotice
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -148,6 +149,8 @@ fun GroupChatScreen(
     val companions by viewModel.allCompanions.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val isRegenerating by viewModel.isRegenerating.collectAsState()
+    // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
+    val isSummarizing by viewModel.isSummarizing.collectAsState()
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val systemInDarkTheme = isSystemInDarkTheme()
@@ -345,6 +348,12 @@ fun GroupChatScreen(
                     if (isRegenerating) {
                         item(key = "regenerating_indicator") {
                             GroupRegeneratingBubble()
+                        }
+                    }
+
+                    if (isSummarizing) {
+                        item(key = "summarizing_indicator") {
+                            SummarizingNotice()
                         }
                     }
                 }
