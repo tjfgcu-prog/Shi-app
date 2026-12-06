@@ -63,7 +63,7 @@ class GgufLocalModel(context: Context) {
     var status: LocalModelStatus = LocalModelStatus.Unloaded
         private set
 
-    // 本地模型同一时刻只能跑一次推理：聊天回复与后台剧情摘要共用 llmFlow，不加锁事件会串台。
+    // 本地模型同一时刻只能跑一次推理：聊天回复与后台摘要共用 llmFlow，不加锁事件会串台。
     // 加载、卸载也走这把锁，避免和生成同时发生。
     private val generateMutex = Mutex()
 
