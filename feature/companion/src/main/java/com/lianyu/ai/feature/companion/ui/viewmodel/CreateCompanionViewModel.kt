@@ -12,6 +12,8 @@ import com.lianyu.ai.common.ImageUtils
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.MemoryProvider
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import androidx.core.content.edit
 import com.lianyu.ai.common.SecureLog
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +108,7 @@ class CreateCompanionViewModel(application: Application) : AndroidViewModel(appl
             }
             repository.deleteCompanion(companion)
             ServiceRegistry.get(MemoryProvider::class.java)?.deleteCompanionMemories(companion.id)
+            ServiceRegistry.get(SummaryProvider::class.java)?.clear(SummaryScope.COMPANION, companion.id)
             ServiceRegistry.get(UserRepository::class.java)?.clearCompanionSelfProfile(companion.id)
         }
     }
