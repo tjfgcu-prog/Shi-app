@@ -27,7 +27,6 @@ import com.lianyu.ai.feature.notification.NotificationHelper
 
 
 import com.lianyu.ai.network.AiService
-import com.lianyu.ai.network.NtpTimeProvider
 
 import com.lianyu.ai.uicommon.component.ChatBackgroundCache
 import com.lianyu.ai.uicommon.component.getChatBackgroundKey
@@ -178,7 +177,6 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
             SecureLog.init(com.lianyu.ai.BuildConfig.DEBUG)
             applyFixedLocale()
             AiService.initialize(app)
-            NtpTimeProvider.initialize(app)
             registerServiceProviders(app)
             
 
