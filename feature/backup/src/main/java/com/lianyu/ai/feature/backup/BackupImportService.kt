@@ -11,6 +11,8 @@ import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.RoleplayProvider
 import com.lianyu.ai.domain.ServiceRegistry
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.feature.backup.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -122,36 +124,56 @@ class BackupImportService(private val context: Context) {
     private suspend fun restoreExtras(data: BackupData, oldCompanionIds: List<Long>, oldGroupIds: List<Long>) {
         val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(context)
         val memoryProvider = ServiceRegistry.get(MemoryProvider::class.java)
+        val summaryProvider = ServiceRegistry.get(SummaryProvider::class.java)
 
         data.selfProfile?.let { userRepository.updateSelfProfile(it) }
         restoreMemories(data, oldCompanionIds, oldGroupIds, memoryProvider)
         data.worldBookJson?.let { ServiceRegistry.get(RoleplayProvider::class.java)?.replaceWorldBookJson(it) }
+        restoreGroupSummaries(data, oldGroupIds, summaryProvider)
 
         val extras = data.companionExtras ?: return
         val extraById = extras.associateBy { it.companionId }
         val newIds = data.companions.map { it.id }
 
-        // 备份里没有的旧角色：清掉它们的专属设定和剧情，避免残留
+        // 备份里没有的旧角色：清掉它们的专属设定和摘要，避免残留
         (oldCompanionIds - newIds.toSet()).forEach { id ->
             userRepository.clearCompanionSelfProfile(id)
-            memoryProvider?.clearStoryContext(id)
+            summaryProvider?.clear(SummaryScope.COMPANION, id)
         }
         // 备份里的角色：按备份覆盖
         newIds.forEach { id ->
             val extra = extraById[id]
             userRepository.updateCompanionSelfProfile(id, extra?.selfProfile ?: UserSelfProfile())
-            memoryProvider?.clearStoryContext(id)
-            if (extra != null && extra.storySummary.isNotBlank()) {
-                memoryProvider?.setStorySummary(id, extra.storySummary)
+            summaryProvider?.clear(SummaryScope.COMPANION, id)
+            if (extra != null && extra.summary.isNotBlank()) {
+                summaryProvider?.setSummary(SummaryScope.COMPANION, id, extra.summary)
             }
         }
         ChatDetailBackupStore(context).apply(
             allIds = oldCompanionIds + newIds,
-            enabledIds = extras.filter { it.storyModeEnabled }.map { it.companionId }.toSet(),
             roleplay = if (extras.any { it.roleplay != null }) {
                 extras.mapNotNull { e -> e.roleplay?.let { e.companionId to it } }.toMap()
             } else null
         )
+    }
+
+    /** 恢复群聊摘要。备份里没有这一项（旧备份）时不改动现有摘要；有的话按备份替换。 */
+    private suspend fun restoreGroupSummaries(
+        data: BackupData,
+        oldGroupIds: List<Long>,
+        summaryProvider: SummaryProvider?
+    ) {
+        val snapshots = data.groupSummaries ?: return
+        val provider = summaryProvider ?: return
+        val byGroup = snapshots.associateBy { it.groupId }
+        val newGroupIds = data.chatGroups.map { it.id }
+        // 备份里没有的旧群聊：清掉摘要，避免残留
+        (oldGroupIds - newGroupIds.toSet()).forEach { provider.clear(SummaryScope.GROUP, it) }
+        // 备份里的群聊：有摘要的按备份替换，没有的清空
+        newGroupIds.forEach { id ->
+            provider.clear(SummaryScope.GROUP, id)
+            byGroup[id]?.summary?.takeIf { it.isNotBlank() }?.let { provider.setSummary(SummaryScope.GROUP, id, it) }
+        }
     }
 
     /** 恢复长期记忆。备份里没有这一项（旧备份）时不改动现有记忆；有的话按备份替换。 */

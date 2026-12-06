@@ -10,6 +10,8 @@ import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.RoleplayProvider
 import com.lianyu.ai.domain.ServiceRegistry
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.feature.backup.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,18 +45,17 @@ class BackupExportService(private val context: Context) {
             groupMessages.addAll(raw.map { ChatMessageCrypto.decryptFromStorage(it).toSnapshot() })
         }
 
-        // 新增数据：我的信息、各角色专属设定、摘要模式开关、摘要、角色扮演设置、长期记忆、世界书
+        // 新增数据：我的信息、各角色专属设定、摘要（单聊和群聊）、角色扮演设置、长期记忆、世界书
         val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(context)
         val memoryProvider = ServiceRegistry.get(MemoryProvider::class.java)
+        val summaryProvider = ServiceRegistry.get(SummaryProvider::class.java)
         val chatDetailStore = ChatDetailBackupStore(context)
-        val storyEnabledIds = chatDetailStore.readEnabledIds()
         val roleplayById = chatDetailStore.readRoleplay(companions.map { it.id })
         val companionExtras = companions.map { c ->
             CompanionExtraSnapshot(
                 companionId = c.id,
                 selfProfile = userRepository.getCompanionSelfProfile(c.id),
-                storyModeEnabled = c.id in storyEnabledIds,
-                storySummary = memoryProvider?.getStorySummary(c.id).orEmpty(),
+                summary = summaryProvider?.getSummary(SummaryScope.COMPANION, c.id).orEmpty(),
                 roleplay = roleplayById[c.id]
             )
         }
@@ -72,6 +73,13 @@ class BackupExportService(private val context: Context) {
             }
         }
         val worldBookJson = ServiceRegistry.get(RoleplayProvider::class.java)?.exportWorldBookJson()
+        // 摘要模块没注册（取不到）时整项留空，导入时就不会动现有群摘要
+        val groupSummaries = summaryProvider?.let { provider ->
+            chatGroups.mapNotNull { g ->
+                val summary = provider.getSummary(SummaryScope.GROUP, g.id)
+                if (summary.isBlank()) null else GroupSummarySnapshot(groupId = g.id, summary = summary)
+            }
+        }
         
         BackupData(
             exportedAt = System.currentTimeMillis(),
@@ -87,7 +95,8 @@ class BackupExportService(private val context: Context) {
             selfProfile = userRepository.getSelfProfile(),
             companionExtras = companionExtras,
             memories = memories,
-            worldBookJson = worldBookJson
+            worldBookJson = worldBookJson,
+            groupSummaries = groupSummaries
         )
     }
 }
