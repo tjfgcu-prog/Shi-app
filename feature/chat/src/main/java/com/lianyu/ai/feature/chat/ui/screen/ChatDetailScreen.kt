@@ -264,18 +264,6 @@ fun ChatDetailScreen(
                         }
                     }
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                
-                SettingsToggleRow(
-                    title = "精确时间感知",
-                    subtitle = "通过NTP网络校时获取精确时间，避免设备时钟不准",
-                    checked = settings.ntpTimeEnabled,
-                    onCheckedChange = { checked ->
-                        scope.launch {
-                            store.updateSettings(companionId) { it.copy(ntpTimeEnabled = checked) }
-                        }
-                    }
-                )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 SettingsToggleRow(
                     title = "摘要模式",
