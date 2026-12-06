@@ -47,21 +47,6 @@ interface MemoryProvider {
         companionId: Long,
         groupId: Long? = null
     )
-    /** 获取剧情上下文（单聊）。无剧情摘要时返回空串。 */
-    suspend fun getStoryContext(companionId: Long): String
-
-    /** 记录一轮对话；累积到阈值后在后台生成滚动剧情摘要。 */
-    suspend fun recordStoryTurn(companionId: Long, companionName: String, userInput: String, aiResponse: String)
-
-    /** 清除某角色的剧情状态（清空聊天记录/删除角色时调用）。 */
-    suspend fun clearStoryContext(companionId: Long)
-
-    /** 读取某角色的剧情摘要原文，没有则返回空串（备份导出用）。 */
-    suspend fun getStorySummary(companionId: Long): String
-
-    /** 写入某角色的剧情摘要（备份导入用）。 */
-    suspend fun setStorySummary(companionId: Long, summary: String)
-
     /**
      * 导出某个角色（传 [companionId]）或群聊（传 [groupId]）的全部记忆条目，
      * 序列化成 JSON 文本，不含向量；没有记忆时返回空串（备份导出用）。
@@ -74,7 +59,7 @@ interface MemoryProvider {
      */
     suspend fun importMemories(companionId: Long?, groupId: Long?, json: String)
 
-    /** 删除某个角色的全部记忆（含剧情摘要） */
+    /** 删除某个角色的全部记忆 */
     suspend fun deleteCompanionMemories(companionId: Long)
 
     /** 删除某个群聊的全部记忆 */

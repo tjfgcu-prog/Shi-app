@@ -179,7 +179,7 @@ interface AiServiceProvider {
      */
     suspend fun callGeneration(prompt: String): String
     /**
-     * 轻量 AI 调用：用于剧情滚动摘要。
+     * 轻量 AI 调用：用于滚动摘要（云端模式，最多 1000 字）。
      * 使用当前活跃 API 配置；无可用配置或调用失败时返回空串。
      */
     suspend fun callSummary(prompt: String): String
