@@ -29,6 +29,8 @@ import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.database.repository.ApiConfigRepository
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.LocalModelProvider
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.database.repository.UserRepository
@@ -53,6 +55,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
+
+/** 记一轮摘要时，取最近多少条群消息来找出这一轮成员的回复。 */
+private const val SUMMARY_REPLY_FETCH = 100
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class GroupChatViewModel(
@@ -102,6 +107,48 @@ class GroupChatViewModel(
     // 记忆提供者：跨会话记忆上下文与提取（通过 ServiceRegistry 解耦）
     private val memoryProvider: MemoryProvider by lazy {
         ServiceRegistry.getOrThrow(MemoryProvider::class.java).also { it.initialize() }
+    }
+
+    // 摘要提供者：每个群一份摘要（feature:summary 实现）
+    private val summaryProvider: SummaryProvider by lazy {
+        ServiceRegistry.getOrThrow(SummaryProvider::class.java)
+    }
+
+    // 本地模式：上一轮触发的摘要还没做完时，这条消息要先等它，期间聊天里显示「正在整理摘要…」
+    private val _isSummarizing = MutableStateFlow(false)
+    val isSummarizing: StateFlow<Boolean> = _isSummarizing.asStateFlow()
+
+    private suspend fun awaitLocalSummary() {
+        if (!summaryProvider.localSummaryBusy.value) return
+        _isSummarizing.value = true
+        try {
+            summaryProvider.awaitLocalSummaryIdle()
+        } finally {
+            _isSummarizing.value = false
+        }
+    }
+
+    /**
+     * 摘要：把这一轮记一轮。一轮 = 用户这条消息 + 这条消息之后群里成员发的话（按成员合并成一段）。
+     * 累积 5 轮后自动生成，云端后台并行、本地排队。
+     */
+    private suspend fun recordSummaryTurn(userMessage: GroupMessage) {
+        runCatching {
+            val nameById = _allCompanions.value.associate { it.id to it.name }
+            val replies = withContext(Dispatchers.IO) {
+                groupMessageRepository.getMessagesForGroup(groupId, SUMMARY_REPLY_FETCH).first()
+            }.filter { it.companionId != -1L && it.timestamp >= userMessage.timestamp }
+            if (replies.isNotEmpty()) {
+                val byMember = LinkedHashMap<Long, MutableList<String>>()
+                replies.forEach { msg ->
+                    // 群聊里的图片消息内容是 "[图片] 路径"，摘要里只需要知道发过图片
+                    val text = if (msg.content.startsWith("[图片]")) "[图片]" else msg.content
+                    byMember.getOrPut(msg.companionId) { mutableListOf() }.add(text)
+                }
+                val pairs = byMember.map { (id, texts) -> (nameById[id] ?: "群友") to texts.joinToString(" ") }
+                summaryProvider.recordTurn(SummaryScope.GROUP, groupId, null, userMessage.content, pairs)
+            }
+        }.onFailure { Log.e("GroupChatViewModel", "recordSummaryTurn failed", it) }
     }
 
     // 类型转换辅助方法
@@ -223,7 +270,11 @@ class GroupChatViewModel(
                 val userMentionedIds = MentionParser.extractMentionedCharacterIds(normalizedContent, activeCompanions)
                 Log.d("GroupChatMention", "用户提及角色IDs: $userMentionedIds, 原文: $content → 标准化: $normalizedContent")
 
+                // 本地模式：摘要排队中就先等它做完（超时或失败会放行）；云端摘要在后台并行，不等
+                if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
+
                 runMultiRoundDispatch(activeCompanions, userMentionedIds)
+                recordSummaryTurn(userMessage)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -336,7 +387,7 @@ class GroupChatViewModel(
     private suspend fun getRecentHistorySnapshot(): List<GroupMessage> {
         val window = groupContextWindow()
         return withContext(Dispatchers.IO) {
-            groupMessageRepository.getMessagesForGroup(groupId).first().takeLast(window)
+            groupMessageRepository.getMessagesForGroup(groupId, window).first().takeLast(window)
         }
     }
 
@@ -459,12 +510,14 @@ class GroupChatViewModel(
 
         val recentSnapshots = buildRecentContextSnapshots(historySnapshot)
         val mentionContextBlock = MentionParser.buildMentionContext(companion.name, recentSnapshots, currentUserName)
+        val summaryContext = summaryProvider.getSummaryContext(SummaryScope.GROUP, groupId)
 
         val baseSystemPrompt = buildString {
             appendLine("你叫${companion.name}。这是你的微信聊天记录，你在群里跟朋友们聊天。")
             appendLine("群里的人：你（${companion.name}）、$otherMembersNames、$currentUserName。")
             appendLine("$currentUserName 是群主/管理员，其他人是群友。")
             userRepository.getEffectiveSelfProfile(null).toPromptText().takeIf { it.isNotBlank() }?.let { appendLine(it) }
+            if (summaryContext.isNotBlank()) appendLine(summaryContext)
             appendLine()
             appendLine("说话要求：")
             appendLine("- 像真人一样自然聊天，用口语、语气词、表情符号")
@@ -509,11 +562,13 @@ class GroupChatViewModel(
         val otherNames = allActiveCompanions.filter { it.id != companion.id }.joinToString("、") { it.name }
         val currentUserName = userRepository.userName.first()
         val userProfileText = userRepository.getEffectiveSelfProfile(null).toPromptText()
+        val summaryContext = summaryProvider.getSummaryContext(SummaryScope.GROUP, groupId)
 
         val systemPrompt = buildString {
             appendLine("你叫${companion.name}，正在一个微信群里和朋友们聊天。")
             appendLine("群里的人：你（${companion.name}）、${otherNames}，以及群主${currentUserName}（聊天记录里写作“用户”）。")
             if (userProfileText.isNotBlank()) appendLine(userProfileText)
+            if (summaryContext.isNotBlank()) appendLine(summaryContext)
             // 角色设定：填了系统提示词就用它，否则用性格、说话风格、背景
             val customPrompt = companion.systemPrompt?.trim().orEmpty()
             if (customPrompt.isNotBlank()) {
@@ -770,6 +825,7 @@ class GroupChatViewModel(
 
         val recentSnapshots = buildRecentContextSnapshots(historySnapshot)
         val mentionContextBlock = MentionParser.buildMentionContext(companion.name, recentSnapshots, currentUserName)
+        val summaryContext = summaryProvider.getSummaryContext(SummaryScope.GROUP, groupId)
 
         val sessionId = "session_${companion.id}_${System.currentTimeMillis()}"
         
@@ -798,6 +854,7 @@ class GroupChatViewModel(
             appendLine("当前群聊氛围：$groupAtmosphere")
             appendLine("群里的人：你（${companion.name}）、$otherMembersNames、$currentUserName（群主）。")
             userRepository.getEffectiveSelfProfile(null).toPromptText().takeIf { it.isNotBlank() }?.let { appendLine(it) }
+            if (summaryContext.isNotBlank()) appendLine(summaryContext)
             if (emotionalContext.isNotBlank()) {
                 appendLine()
                 appendLine("=== 当前情绪感知 ===")
@@ -889,11 +946,13 @@ class GroupChatViewModel(
                     _notices.tryEmit(hint)
                     return@launch
                 }
+                // 本地模式：摘要排队中就先等它做完（超时或失败会放行）
+                if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
                 val targetCompanionId = targetMessage.companionId
                 if (targetCompanionId <= 0) throw IllegalStateException("Invalid target companion ID: $targetCompanionId")
                 _isRegenerating.value = true
                 groupMessageRepository.deleteMessage(targetMessage)
-                val history = groupMessageRepository.getMessagesForGroup(groupId, 100).first().reversed()
+                val history = groupMessageRepository.getMessagesForGroup(groupId, groupContextWindow()).first().reversed()
                 val lastUserMsg = history.lastOrNull { it.companionId == -1L }
                     ?: throw IllegalStateException("No user message found in history")
                 val companion = _allCompanions.value.find { it.id == targetCompanionId }
@@ -920,6 +979,7 @@ class GroupChatViewModel(
                     ?: throw IllegalStateException("Group data is null")
                 chatGroupRepository.deleteGroup(group)
             memoryProvider.deleteGroupMemories(group.id)
+                summaryProvider.clear(SummaryScope.GROUP, group.id)
             } catch (e: Exception) {
                 Log.e("GroupChatViewModel", "deleteGroup failed", e)
             }
@@ -961,6 +1021,7 @@ class GroupChatViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 groupMessageRepository.clearGroupHistory(groupId)
+                summaryProvider.clear(SummaryScope.GROUP, groupId)
                 Log.i("GroupChatViewModel", "Group history cleared for group=$groupId")
             } catch (e: Exception) {
                 Log.e("GroupChatViewModel", "clearGroupHistory failed", e)
