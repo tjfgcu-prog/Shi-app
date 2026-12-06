@@ -147,6 +147,7 @@ dependencies {
     implementation(project(":feature:chat"))
     implementation(project(":feature:groupchat"))
     implementation(project(":feature:memory"))
+    implementation(project(":feature:summary"))
     implementation(project(":feature:notification"))
     implementation(project(":feature:profile"))
     implementation(project(":feature:settings"))
