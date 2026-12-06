@@ -519,8 +519,7 @@ class ChatViewModel(
 
     private suspend fun generateWithLocalModel(
         companion: CompanionEntity,
-        history: List<ChatMessage>,
-        ntpTimeEnabled: Boolean = false
+        history: List<ChatMessage>
     ): String {
         val sortedHistory = history.sortedBy { it.timestamp }
         val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.localText() ?: ""
@@ -611,7 +610,7 @@ class ChatViewModel(
             ).any { lastUserMessage.contains(it) }
             if (askingTime) {
                 appendLine()
-                appendLine(com.lianyu.ai.network.AiContextTools.buildCurrentTimeContext(ntpTimeEnabled))
+                appendLine(com.lianyu.ai.network.AiContextTools.buildCurrentTimeContext())
             }
         }
 
@@ -707,8 +706,7 @@ class ChatViewModel(
             history = fetchedHistory,
             stickerProbability = chatSettings.stickerProbability,
             userContentForMemory = content,  // 批量合并后的完整内容用于记忆提取
-            batchMessageCount = batch.size,   // 告诉AI这是批量消息（用于prompt优化）
-            ntpTimeEnabled = chatSettings.ntpTimeEnabled
+            batchMessageCount = batch.size   // 告诉AI这是批量消息（用于prompt优化）
         )
         ChatDebugLog.log("[ChatVM] doSendMessage: AI job started, isActive=${turnState.sendMessageJob?.isActive}, joining...")
         // 串行等待当前批次AI回复完成（超时15s）
@@ -736,8 +734,7 @@ class ChatViewModel(
         stickerProbability: Int,
         userContentForMemory: String,
         imagePath: String? = null,
-        batchMessageCount: Int = 1,
-        ntpTimeEnabled: Boolean = false
+        batchMessageCount: Int = 1
     ) = launch {
         ChatDebugLog.log("[ChatVM] startAiResponse LAUNCHED, companionId=$companionId, imagePath=$imagePath, batchMsgCount=$batchMessageCount")
         enterLoading()
@@ -764,17 +761,17 @@ class ChatViewModel(
             val localMode = appSettingsStore.getAiModeLocal()
             val aiResponse = if (imagePath != null) {
                 withTimeoutOrNull(TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS) {
-                    aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, stickerProbability, ntpTimeEnabled)
+                    aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, stickerProbability)
                 } ?: throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
             } else if (localMode) {
                 AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                    generateWithLocalModel(companion, history, ntpTimeEnabled)
+                    generateWithLocalModel(companion, history)
                 } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
             } else {
                 val historyForAi = history.toAiChatMessages()
                 val companionInfo = companion.toAiCompanionInfo()
-                runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS * 3) {
-                    aiService.sendMessage(companionInfo, historyForAi, stickerProbability, ntpTimeEnabled)
+                runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
+                    aiService.sendMessage(companionInfo, historyForAi, stickerProbability)
                 } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
             }
 
@@ -908,11 +905,11 @@ class ChatViewModel(
                 val localMode = appSettingsStore.getAiModeLocal()
                 val aiResponse = if (localMode) {
                     AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                        generateWithLocalModel(companion, allMessages, settings.ntpTimeEnabled)
+                        generateWithLocalModel(companion, allMessages)
                     } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
                 } else {
                     withTimeoutOrNull(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
-                        aiService.sendMessage(companion.toAiCompanionInfo(), allMessages.toAiChatMessages(), settings.stickerProbability, settings.ntpTimeEnabled)
+                        aiService.sendMessage(companion.toAiCompanionInfo(), allMessages.toAiChatMessages(), settings.stickerProbability)
                     } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
                 }
                 if (aiResponse.content.startsWith("[TOAST]")) {
@@ -1117,7 +1114,7 @@ class ChatViewModel(
                     val settings = chatDetailSettingsStore.getSettings(companionId)
                     ChatDebugLog.log("[VISION] calling aiService.sendMessageWithImage, timeout=${TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS}ms")
                     val aiResponse = withTimeoutOrNull(TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS) {
-                        aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, settings.stickerProbability, settings.ntpTimeEnabled)
+                        aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, settings.stickerProbability)
                     } ?: run {
                         ChatDebugLog.log("[VISION] TIMEOUT - sendMessageWithImage returned null after ${TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS}ms")
                         throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
