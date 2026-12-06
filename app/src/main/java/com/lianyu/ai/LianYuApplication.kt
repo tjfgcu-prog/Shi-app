@@ -255,6 +255,10 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
             ServiceRegistry.registerSingleton(MemoryProvider::class.java) {
                 com.lianyu.ai.feature.memory.engine.MemoryManager.getInstance(app)
             }
+            // SummaryProvider：单聊/群聊的滚动摘要（feature:summary 实现，聊天、群聊、记忆页、备份、core:network 消费）
+            ServiceRegistry.registerSingleton(com.lianyu.ai.domain.SummaryProvider::class.java) {
+                com.lianyu.ai.feature.summary.SummaryManager(app)
+            }
             // RoleplayProvider：角色扮演模式的身份行、世界书、状态卡与回复规则（feature:chat 实现，core:network 与聊天消费）
             ServiceRegistry.registerSingleton(com.lianyu.ai.domain.RoleplayProvider::class.java) {
                 com.lianyu.ai.feature.chat.roleplay.RoleplayProviderImpl(app)
