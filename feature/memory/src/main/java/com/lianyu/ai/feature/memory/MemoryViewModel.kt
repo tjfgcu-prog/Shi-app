@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.lianyu.ai.database.AppDatabase
 import com.lianyu.ai.database.model.CompanionEntity
 import com.lianyu.ai.database.repository.CompanionRepository
+import com.lianyu.ai.domain.ServiceRegistry
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.feature.memory.engine.MemoryCategory
 import com.lianyu.ai.feature.memory.engine.MemoryItem
 import com.lianyu.ai.feature.memory.engine.MemoryManager
@@ -19,6 +22,7 @@ import kotlinx.coroutines.launch
 
 class MemoryViewModel(application: Application) : AndroidViewModel(application) {
     private val memoryManager = MemoryManager.getInstance(application)
+    private val summaryProvider = ServiceRegistry.getOrThrow(SummaryProvider::class.java)
     private val companionRepository: CompanionRepository
 
     val companions: Flow<List<CompanionEntity>>
@@ -59,23 +63,23 @@ class MemoryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     
-    // ── 剧情摘要 ──
-    private val storyRefresh = MutableStateFlow(0)
+    // ── 摘要（由 feature:summary 提供）──
+    private val summaryRefresh = MutableStateFlow(0)
 
-    fun getStorySummary(companionId: Long): Flow<String> =
-        storyRefresh.map { memoryManager.getStorySummary(companionId) }
+    fun getSummary(companionId: Long): Flow<String> =
+        summaryRefresh.map { summaryProvider.getSummary(SummaryScope.COMPANION, companionId) }
 
-    fun saveStorySummary(companionId: Long, summary: String) {
+    fun saveSummary(companionId: Long, summary: String) {
         viewModelScope.launch {
-            memoryManager.setStorySummary(companionId, summary)
-            storyRefresh.value += 1
+            summaryProvider.setSummary(SummaryScope.COMPANION, companionId, summary)
+            summaryRefresh.value += 1
         }
     }
 
-    fun clearStory(companionId: Long) {
+    fun clearSummary(companionId: Long) {
         viewModelScope.launch {
-            memoryManager.clearStoryContext(companionId)
-            storyRefresh.value += 1
+            summaryProvider.clear(SummaryScope.COMPANION, companionId)
+            summaryRefresh.value += 1
         }
     }
 }

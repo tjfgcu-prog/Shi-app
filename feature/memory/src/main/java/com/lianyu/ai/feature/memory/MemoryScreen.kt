@@ -435,7 +435,7 @@ private fun TempMemoryTab(companionId: Long, viewModel: MemoryViewModel) {
 /** "摘要"板块：每个角色一整段摘要，可手动修改或清空。 */
 @Composable
 private fun SummaryTab(companionId: Long, viewModel: MemoryViewModel) {
-    val summary by viewModel.getStorySummary(companionId).collectAsState(initial = "")
+    val summary by viewModel.getSummary(companionId).collectAsState(initial = "")
     var showEditDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
 
@@ -444,7 +444,7 @@ private fun SummaryTab(companionId: Long, viewModel: MemoryViewModel) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
     ) {
-        InfoNote(text = "摘要模式开启后，每5轮对话自动生成一次摘要。关闭后不再新增，已有摘要仍会提供给角色。")
+        InfoNote(text = "每5轮对话自动生成一次摘要，用来让角色记住聊过的事。云端最多1000字，本地最多400字。")
 
         if (summary.isBlank()) {
             MemoryEmptyState(
@@ -504,16 +504,16 @@ private fun SummaryTab(companionId: Long, viewModel: MemoryViewModel) {
             text = {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it.take(1200) },
+                    onValueChange = { draft = it.take(1000) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 4,
                     maxLines = 10,
-                    supportingText = { Text("${draft.length}/1200") }
+                    supportingText = { Text("${draft.length}/1000") }
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.saveStorySummary(companionId, draft)
+                    viewModel.saveSummary(companionId, draft)
                     showEditDialog = false
                 }) { Text("保存") }
             },
@@ -530,7 +530,7 @@ private fun SummaryTab(companionId: Long, viewModel: MemoryViewModel) {
             text = { Text("将清空这个角色的摘要和还没来得及摘要的对话，清空后无法恢复。") },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.clearStory(companionId)
+                    viewModel.clearSummary(companionId)
                     showClearDialog = false
                 }) { Text("清空", color = MaterialTheme.colorScheme.error) }
             },
