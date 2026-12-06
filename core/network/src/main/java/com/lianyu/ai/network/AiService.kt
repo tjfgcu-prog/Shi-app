@@ -22,6 +22,8 @@ import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.ProactiveMessageSettings
 import com.lianyu.ai.domain.ServiceRegistry
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.database.repository.ApiConfigRepository
 import com.lianyu.ai.database.repository.CompanionRepository
 
@@ -79,6 +81,11 @@ class AiService(context: Context) : AiServiceProvider {
     private suspend fun resolveConfig(): ApiConfig? {
         return apiConfigRepository.getActiveEnabledConfig()
     }
+
+    /** 单聊摘要块（带「【摘要】」标题），没有摘要时为空串。 */
+    private suspend fun summaryContextOf(companionId: Long): String =
+        ServiceRegistry.get(SummaryProvider::class.java)
+            ?.getSummaryContext(SummaryScope.COMPANION, companionId).orEmpty()
 
     // ── 全局模式（AI 页「云端或本地」开关）：严格二选一，互不回退 ──
 
@@ -358,7 +365,7 @@ class AiService(context: Context) : AiServiceProvider {
                 val contextLimit = appSettingsStore.getContextLimit()
                 val innerThoughtEnabled = companion?.id?.let { appSettingsStore.getInnerThoughtEnabled(it) } ?: false
                 val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit)
-                val storyContext = memoryProvider.getStoryContext(companion.id).take(1200)
+                val summaryContext = summaryContextOf(companion.id)
                 val stickerManager = StickerManager.getInstance(appContext)
                 val availableStickers = stickerManager.getAllStickers().mapNotNull { sticker ->
                     val displayName = sticker.description?.takeIf {
@@ -366,7 +373,7 @@ class AiService(context: Context) : AiServiceProvider {
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, summaryContext = summaryContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
                 val messages = buildMessages(sortedHistory, systemPrompt, lastUserMessage, contextLimit)
 
@@ -612,7 +619,8 @@ class AiService(context: Context) : AiServiceProvider {
         config: ApiConfig,
         messages: List<Message>,
         temperature: Double,
-        maxTokens: Int
+        maxTokens: Int,
+        readTimeoutMs: Long? = null
     ): String {
         val baseUrl = normalizeOpenAiBaseUrl(config.baseUrl)
         val url = "${baseUrl.trimEnd('/')}/chat/completions"
@@ -621,7 +629,10 @@ class AiService(context: Context) : AiServiceProvider {
 
         // [M9 FIX] 复用轻量客户端单例：原每次调用 getEffectiveClient(config).newBuilder().build()
         // 创建新 OkHttpClient，虽共享连接池但新建 dispatcher + 拦截器链。Judge/Generation 调用频繁有开销。
-        val lightClient = lightHttpClient
+        // 默认 20s 读超时，适合 Judge 等小请求；摘要要写最多 1000 字，调用方传更长的读超时
+        val lightClient = if (readTimeoutMs != null) {
+            lightHttpClient.newBuilder().readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).build()
+        } else lightHttpClient
 
         for (keyIndex in allKeys.indices) {
             val currentKey = allKeys[keyIndex]
@@ -1486,7 +1497,7 @@ class AiService(context: Context) : AiServiceProvider {
                 val contextLimit = appSettingsStore.getContextLimit()
                 val innerThoughtEnabled = appSettingsStore.getInnerThoughtEnabled(companion.id)
                 val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit)
-                val storyContext = memoryProvider.getStoryContext(companion.id).take(1200)
+                val summaryContext = summaryContextOf(companion.id)
                 val stickerManager = StickerManager.getInstance(appContext)
                 val availableStickers = stickerManager.getAllStickers().mapNotNull { sticker ->
                     val displayName = sticker.description?.takeIf {
@@ -1494,7 +1505,7 @@ class AiService(context: Context) : AiServiceProvider {
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, storyContext = storyContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, summaryContext = summaryContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
 
                 SecureLog.api("VISION", "provider=${config.provider}, model=${config.model}, image=$imagePath")
@@ -2007,11 +2018,11 @@ class AiService(context: Context) : AiServiceProvider {
     override suspend fun callSummary(prompt: String): String {
         val config = resolveConfig() ?: return ""
         val messages = listOf(
-            Message("system", "你是剧情记录员，只输出摘要正文。"),
+            Message("system", "你是对话记录员，只输出摘要正文。"),
             Message("user", prompt)
         )
         return try {
-            callOpenAiCompatibleLight(config, messages, temperature = 0.3, maxTokens = 600)
+            callOpenAiCompatibleLight(config, messages, temperature = 0.3, maxTokens = 2000, readTimeoutMs = TimeoutBudgets.SUMMARY_API_MS)  // 云端摘要最多 1000 字：token 上限和读超时都要放宽
         } catch (e: Exception) {
             SecureLog.w("AiService", "Summary call failed after all keys: ${e.message}")
             ""
