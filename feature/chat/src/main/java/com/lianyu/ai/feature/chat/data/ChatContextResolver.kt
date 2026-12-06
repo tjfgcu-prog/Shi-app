@@ -11,8 +11,7 @@ import com.lianyu.ai.database.repository.filterDecrypted
  * 统一解析聊天上下文配置，解决 ViewModel/AiService 中上下文数值硬编码、
  * 与用户设置不一致的问题。
  *
- * - 读取 [AppSettingsStore] 中的 contextLimit / compressionMode
- * - 对 AI 侧历史消息获取数量做安全上限，防止长对话时 OOM
+ * - 读取 [AppSettingsStore] 中的 contextLimit（AI 侧历史条数不再另设上限，完全跟随用户设置）
  * - 提供 decrypted history 的轻量 LRU 缓存，避免同一 companion 在连续多轮中重复解密
  */
 class ChatContextResolver(
@@ -22,12 +21,6 @@ class ChatContextResolver(
 
     companion object {
         // 数值常量已收敛到 ChatConstants，此处保留文档注释。
-        /**
-         * AI 上下文最多从数据库拉取的消息条数。
-         * 用户设置可低于此值，但不会超过它，避免 400+ 句时长对话把全部历史解密进内存。
-         */
-        const val MAX_AI_CONTEXT_FETCH = ChatConstants.MAX_AI_CONTEXT_FETCH
-
         /**
          * UI 层内存中保留的最大消息条数（older + recent）。
          * 超过时丢弃最旧的历史，避免 LazyColumn + StateFlow 组合导致内存持续增长。
@@ -51,19 +44,8 @@ class ChatContextResolver(
     /** 用户设置的原始上下文条数上限（1..10000） */
     suspend fun getContextLimit(): Int = appSettingsStore.getContextLimit()
 
-    /** 实际用于数据库拉取的有效条数，受 [MAX_AI_CONTEXT_FETCH] 限制 */
-    suspend fun getEffectiveFetchLimit(): Int {
-        val configured = getContextLimit()
-        return if (configured > MAX_AI_CONTEXT_FETCH) {
-            SecureLog.w(
-                "ChatContextResolver",
-                "User contextLimit=$configured exceeds safe cap $MAX_AI_CONTEXT_FETCH, capping"
-            )
-            MAX_AI_CONTEXT_FETCH
-        } else {
-            configured.coerceAtLeast(1)
-        }
-    }
+    /** 实际用于数据库拉取的条数：就是用户设置的上下文条数（至少 1 条），不再另设上限 */
+    suspend fun getEffectiveFetchLimit(): Int = getContextLimit().coerceAtLeast(1)
 
 
 
@@ -94,8 +76,7 @@ class ChatContextResolver(
 
     /** 获取追问/重生成等辅助流程使用的少量最近历史 */
     suspend fun getShortHistoryForAi(companionId: Long, shortLimit: Int): List<ChatMessage> {
-        val effectiveLimit = shortLimit.coerceAtMost(MAX_AI_CONTEXT_FETCH)
-        return chatRepository.getRecentMessagesSync(companionId, effectiveLimit).filterDecrypted()
+        return chatRepository.getRecentMessagesSync(companionId, shortLimit).filterDecrypted()
     }
 
     /** 清空指定 companion 的上下文缓存；退出聊天时调用 */
