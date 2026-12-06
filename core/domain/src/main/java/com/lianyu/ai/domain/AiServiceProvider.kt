@@ -51,8 +51,7 @@ interface AiServiceProvider {
     suspend fun sendMessage(
         companion: AiCompanionInfo,
         history: List<AiChatMessage>,
-        stickerProbability: Int = 0,
-        ntpTimeEnabled: Boolean = false
+        stickerProbability: Int = 0
     ): AiResponse
 
     /**
@@ -68,8 +67,7 @@ interface AiServiceProvider {
         companion: AiCompanionInfo,
         history: List<AiChatMessage>,
         imagePath: String,
-        stickerProbability: Int = 0,
-        ntpTimeEnabled: Boolean = false
+        stickerProbability: Int = 0
     ): AiResponse
 
     /**
