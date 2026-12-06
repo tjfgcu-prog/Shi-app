@@ -4,7 +4,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## Project Overview
 
-LianYu (恋语) is an Android AI companion app built with Kotlin and Jetpack Compose. It uses a **feature-based modular architecture** with 15 Gradle modules: 1 `:app` entry, 9 `feature:*` modules, and 5 `core:*` modules.
+LianYu (恋语) is an Android AI companion app built with Kotlin and Jetpack Compose. It uses a **feature-based modular architecture** with 16 Gradle modules: 1 `:app` entry, 10 `feature:*` modules, and 5 `core:*` modules.
 
 ## Build Commands
 
@@ -30,7 +30,7 @@ Gradle wrapper uses a Tencent mirror (`mirrors.cloud.tencent.com/gradle/gradle-9
 
 ```
 :app
-  └─→ feature:* (backup, chat, companion, groupchat, localmodel, memory, notification, profile, settings)
+  └─→ feature:* (backup, chat, companion, groupchat, localmodel, memory, notification, profile, settings, summary)
         └─→ core:* (common, database, domain, network, ui-common)
 ```
 
@@ -69,10 +69,11 @@ Pass arguments via navigation path parameters, not global state.
 - Room database, **current version 21**.
 - Entities: `CompanionEntity`, `ChatMessage`, `ChatGroup`, `GroupMessage`, `ApiConfig`, `TokenUsage`.
 - Long-term memory is not in Room: `feature:memory` (`MemoryStore`) keeps it as files.
+- Summaries live in `feature:summary` (`SummaryManager` implements `SummaryProvider`, one JSON file per companion / per group under `filesDir/summary`). Always on: every 5 rounds the old summary plus the new rounds are rolled into a new summary. Cloud mode summarizes in the background (max 1000 chars); local mode queues it behind the GGUF model (max 400 chars) and the next message waits for it (`localSummaryBusy` / `awaitLocalSummaryIdle`). A failed or timed-out summary keeps the old one and cools down for 5 minutes.
 
 ### Cross-Feature Communication (`core:domain`)
 
-- Shared interfaces (`AiServiceProvider`, `CompanionProvider`, `LocalModelProvider`, `MemoryProvider`, `RoleplayProvider`, `UserProfileProvider`) — consumed by feature modules.
+- Shared interfaces (`AiServiceProvider`, `CompanionProvider`, `LocalModelProvider`, `MemoryProvider`, `RoleplayProvider`, `SummaryProvider`, `UserProfileProvider`) — consumed by feature modules.
 - `ServiceRegistry` (in `core:domain`) is populated by `LianYuApplication.registerServiceProviders`, eliminating feature→feature dependencies.
 
 ### Network (`core:network`)
