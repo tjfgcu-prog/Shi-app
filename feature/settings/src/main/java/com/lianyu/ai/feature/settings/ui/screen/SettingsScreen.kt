@@ -1170,6 +1170,7 @@ fun ApiConfigEditDialog(
                     value = maxTokens,
                     onValueChange = { maxTokens = it.filter { c -> c.isDigit() } },
                     label = { Text("Max Tokens", color = textSecondaryColor) },
+                    placeholder = { Text("留空则不限制回复长度", color = textSecondaryColor) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
