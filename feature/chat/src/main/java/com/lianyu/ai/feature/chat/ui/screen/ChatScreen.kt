@@ -120,6 +120,7 @@ import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
 import com.lianyu.ai.uicommon.component.WeChatChatInputBar
 import com.lianyu.ai.uicommon.component.ChatInputExtensionPanel
 import com.lianyu.ai.uicommon.component.StickerPanel
+import com.lianyu.ai.uicommon.component.SummarizingNotice
 import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.uicommon.component.ChatTimeDivider
 import com.lianyu.ai.common.StickerInfo
@@ -213,6 +214,8 @@ fun ChatScreen(
     val companionData by viewModel.companionData.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val isTyping by viewModel.isTyping.collectAsState()
+    // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
+    val isSummarizing by viewModel.isSummarizing.collectAsState()
     val typingText by viewModel.typingText.collectAsState()
     val isRegenerating by viewModel.isRegenerating.collectAsState()
     val isReasoning by viewModel.isReasoning.collectAsState()
@@ -266,6 +269,7 @@ fun ChatScreen(
         (if (isLoadingMore) 1 else 0) +
         (if (isTyping) 1 else 0) +
         (if (isRegenerating) 1 else 0) +
+        (if (isSummarizing) 1 else 0) +
         (if (isReasoning && reasoningText.isNotBlank()) 1 else 0)
 
     // 列表状态始终存在；空消息列表时不显示转圈，而是正常展示输入栏
@@ -309,6 +313,7 @@ fun ChatScreen(
                 (if (isLoadingMore) 1 else 0) +
                 (if (isTyping) 1 else 0) +
                 (if (isRegenerating) 1 else 0) +
+                (if (isSummarizing) 1 else 0) +
                 (if (isReasoning && reasoningText.isNotBlank()) 1 else 0)
             listState.scrollToItem((currentItemCount - 1).coerceAtLeast(0))
         }
@@ -528,6 +533,12 @@ fun ChatScreen(
                             companionData = companionData,
                             adaptiveSizing = adaptiveSizing
                         )
+                    }
+                }
+
+                if (isSummarizing) {
+                    item(key = "summarizing_indicator") {
+                        SummarizingNotice()
                     }
                 }
 
