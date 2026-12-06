@@ -35,9 +35,6 @@ object ChatConstants {
     /** 追问/重生成等辅助流程使用的少量最近历史条数 */
     const val SHORT_HISTORY_LIMIT = 10
 
-    /** AI 上下文从数据库拉取的安全上限（无论用户设置多少，不超过此值） */
-    const val MAX_AI_CONTEXT_FETCH = 200
-
     /** UI 层内存中保留的最大消息条数 */
     const val MAX_UI_MESSAGES = 200
 
@@ -52,7 +49,7 @@ object ChatConstants {
 
     
 
-    /** 群聊上下文窗口条数 */
+    /** 本地模式的群聊上下文窗口条数（云端群聊跟随「对话上下文条数」，不用这个固定值） */
     const val GROUP_CHAT_CONTEXT_WINDOW = 20
 
     /** 群聊 @ 判断阈值 */
@@ -95,13 +92,6 @@ object ChatConstants {
 
     
 
-    /** 本地上下文压缩默认保留比例 */
-    const val DEFAULT_COMPRESSION_KEEP_RATIO = 0.5f
-
-    /** 本地上下文压缩默认最小保留条数 */
-    const val DEFAULT_COMPRESSION_MIN_KEEP = 6
-
-    
 
     /** 语音消息停止聊天多久后，再次开口需重新显示顶部时间分隔（毫秒） */
     const val CHAT_TIME_DIVIDER_GAP_MS = 5 * 60 * 1000L

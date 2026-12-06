@@ -50,15 +50,6 @@ class AppSettingsStore(context: Context) {
             booleanPreferencesKey("inner_thought_enabled_$companionId")
         private const val DEFAULT_INNER_THOUGHT_ENABLED = false
 
-        private val CONTEXT_COMPRESSION_KEY = stringPreferencesKey("context_compression_mode")
-        private const val DEFAULT_CONTEXT_COMPRESSION = "off"
-
-        private val COMPRESSION_KEEP_RATIO_KEY = intPreferencesKey("compression_keep_ratio")
-        private const val DEFAULT_COMPRESSION_KEEP_RATIO = 50
-
-        private val COMPRESSION_MIN_KEEP_KEY = intPreferencesKey("compression_min_keep")
-        private const val DEFAULT_COMPRESSION_MIN_KEEP = 6
-
         private val YANDERE_MODE_ENABLED_KEY = booleanPreferencesKey("yandere_mode_enabled")
         private const val DEFAULT_YANDERE_MODE_ENABLED = false
 
@@ -67,13 +58,6 @@ class AppSettingsStore(context: Context) {
 
         private val YANDERE_MODE_INSTALLED_APPS_KEY = booleanPreferencesKey("yandere_mode_installed_apps")
         private const val DEFAULT_YANDERE_MODE_INSTALLED_APPS = true
-    }
-
-    object CompressionMode {
-        const val OFF = "off"
-        const val LOCAL = "local"
-        const val AI = "ai"
-        val ALL = listOf(OFF, LOCAL, AI)
     }
 
     object VisionModels {
@@ -208,36 +192,6 @@ class AppSettingsStore(context: Context) {
 
     suspend fun setInnerThoughtEnabled(companionId: Long, enabled: Boolean) {
         dataStore.edit { prefs -> prefs[innerThoughtKey(companionId)] = enabled }
-    }
-
-    val contextCompressionModeFlow: Flow<String> = dataStore.data.map { prefs ->
-        prefs[CONTEXT_COMPRESSION_KEY] ?: DEFAULT_CONTEXT_COMPRESSION
-    }
-
-    suspend fun getContextCompressionMode(): String = contextCompressionModeFlow.first()
-
-    suspend fun setContextCompressionMode(mode: String) {
-        dataStore.edit { prefs -> prefs[CONTEXT_COMPRESSION_KEY] = mode }
-    }
-
-    val compressionKeepRatioFlow: Flow<Float> = dataStore.data.map { prefs ->
-        (prefs[COMPRESSION_KEEP_RATIO_KEY] ?: DEFAULT_COMPRESSION_KEEP_RATIO) / 100f
-    }
-
-    suspend fun getCompressionKeepRatio(): Float = compressionKeepRatioFlow.first()
-
-    suspend fun setCompressionKeepRatio(ratio: Float) {
-        dataStore.edit { prefs -> prefs[COMPRESSION_KEEP_RATIO_KEY] = (ratio.coerceIn(0.1f, 0.9f) * 100).toInt() }
-    }
-
-    val compressionMinKeepFlow: Flow<Int> = dataStore.data.map { prefs ->
-        prefs[COMPRESSION_MIN_KEEP_KEY] ?: DEFAULT_COMPRESSION_MIN_KEEP
-    }
-
-    suspend fun getCompressionMinKeep(): Int = compressionMinKeepFlow.first()
-
-    suspend fun setCompressionMinKeep(count: Int) {
-        dataStore.edit { prefs -> prefs[COMPRESSION_MIN_KEEP_KEY] = count.coerceIn(2, 20) }
     }
 
     val yandereModeEnabledFlow: Flow<Boolean> = dataStore.data.map { prefs ->

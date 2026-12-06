@@ -13,7 +13,7 @@ object TimeoutBudgets {
     const val TTS_SYNTH_MS = 10_000L         // TTS合成 (10s)
     
     // [M11 FIX] ChatViewModel 使用的实际超时值（OkHttp callTimeout 对齐，网络慢时需更长）
-    const val CHAT_VM_API_TIMEOUT_MS = 30_000L      // ChatViewModel AI 调用超时
+    const val CHAT_VM_API_TIMEOUT_MS = 180_000L     // 云端 AI 请求超时（ChatViewModel 与 OkHttp 主客户端同用；放宽到 3 分钟，免得长回复超时）
     const val CHAT_VM_LOCAL_MODEL_TIMEOUT_MS = 180_000L  // ChatViewModel 本地GGUF模型调用超时时（含加载耗时，给足3分钟）
     const val CHAT_VM_VISION_TIMEOUT_MS = 60_000L   // ChatViewModel 视觉调用超时
     
