@@ -6,17 +6,11 @@ import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.DeviceIdProvider
 import com.lianyu.ai.common.UserSelfProfile
 import com.lianyu.ai.database.repository.UserRepository
-import com.lianyu.ai.common.TimeoutBudgets
 import com.lianyu.ai.domain.MemoryProvider
-import com.lianyu.ai.domain.AiServiceProvider
-import com.lianyu.ai.common.AppSettingsStore
-import com.lianyu.ai.domain.LocalModelProvider
-import com.lianyu.ai.domain.ServiceRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
@@ -33,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 核心职责：
   * 1. 统一管理角色/群聊两种作用域的记忆（互相独立）
  * 2. 分层存储：短期(内存)→中期(内存+文件)→长期(文件)
-  * 3. 剧情摘要：按角色保存，每 5 轮自动生成
+  * 3. （摘要已拆到 feature:summary）
  * 4. 倒排索引检索 + LRU缓存 + TTL过期清理
  *
  * 完全独立于 Room 数据库，使用 JSON 文件持久化
@@ -51,13 +45,7 @@ class MemoryManager private constructor(
         private const val MID_TERM_MAX_MEMORY = 500
         private const val CLEANUP_INTERVAL_MS = 5L * 60 * 1000 // 5分钟清理一次
         private const val DEDUP_SIMILARITY_THRESHOLD = 0.6f
-        private const val STORY_SUMMARY_EVERY_TURNS = 5
-        private const val STORY_PENDING_MAX = 30
-        private const val STORY_SUMMARY_MAX_CHARS = 400
-        private const val STORY_SUMMARY_RETRY_COOLDOWN_MS = 5L * 60 * 1000
-        private const val STORY_SUMMARY_SYSTEM = "你是剧情记录员，只输出摘要正文，不要解释。"
-        private val STORY_SUMMARY_BAD_MARKERS = listOf("揭示", "暗示", "探索", "还没解决", "第三人称")
-        
+
         @Volatile
         private var instance: MemoryManager? = null
 
@@ -98,16 +86,7 @@ class MemoryManager private constructor(
     // 写入锁（按作用域）
     private val writeLocks = ConcurrentHashMap<String, Mutex>()
 
-    // 剧情状态缓存（按 companionId）
-    private val storyCache = ConcurrentHashMap<Long, StoryState>()
-
-    // 正在做滚动摘要的角色（同一角色不并发摘要）
-    private val summarizing = ConcurrentHashMap.newKeySet<Long>()
-
-    // 摘要失败后的冷却截止时间
-    private val summaryRetryAt = ConcurrentHashMap<Long, Long>()
-
-    // 汇入 AppLog，设置 → 实时日志 里能看到记忆/剧情的运行情况。
+    // 汇入 AppLog，设置 → 实时日志 里能看到记忆的运行情况。
     // dbg：任何包都记录，只写状态、数量，不能带聊天/摘要内容；
     // dbgContent：带摘要原文、异常文字等内容的日志，只有 debug 包记录（release 不落盘）。
     private fun dbg(msg: String) {
@@ -752,7 +731,6 @@ class MemoryManager private constructor(
         indexCache.remove(key)
         longTermIndex.remove(key)
         store.deleteScope(scope, id)
-        if (scope == MemoryScope.COMPANION) storyCache.remove(id)
     }
 
 // ── 备份 ──
@@ -787,13 +765,7 @@ class MemoryManager private constructor(
         getLock(scope, id).withLock {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    // deleteAllMemories 会连剧情状态一起删，先取出来，清完再放回去
-                    val story = if (scope == MemoryScope.COMPANION) loadStory(id) else null
                     deleteAllMemories(scope, id)
-                    if (story != null) {
-                        storyCache[id] = story
-                        store.saveStoryState(scope, id, story)
-                    }
 
                     // 缓存列表按从旧到新排列：淘汰和提升都是从第 0 个（最旧的）开始取
                     val restored = items.sortedBy { it.timestamp }.map { item ->
@@ -823,7 +795,7 @@ class MemoryManager private constructor(
         }
     }
 
-// ── 剧情状态 ──
+// ── 删除 ──
 
     override suspend fun deleteCompanionMemories(companionId: Long) =
         deleteAllMemories(MemoryScope.COMPANION, companionId)
@@ -831,161 +803,6 @@ class MemoryManager private constructor(
     override suspend fun deleteGroupMemories(groupId: Long) =
         deleteAllMemories(MemoryScope.GROUP, groupId)
 
-    private fun loadStory(id: Long): StoryState? =
-        storyCache[id] ?: store.loadStoryState(MemoryScope.COMPANION, id)?.also { storyCache[id] = it }
-
-    override suspend fun getStoryContext(companionId: Long): String = withContext(Dispatchers.IO) {
-        val state = loadStory(companionId) ?: return@withContext ""
-        if (state.summary.isBlank()) "" else "【剧情摘要】\n${state.summary}"
-    }
-
-    override suspend fun recordStoryTurn(
-        companionId: Long,
-        companionName: String,
-        userInput: String,
-        aiResponse: String
-    ) {
-        runCatching {
-            val turn = "用户：${userInput.take(150)}\n$companionName：${aiResponse.take(200)}"
-            val shouldSummarize = getLock(MemoryScope.COMPANION, companionId).withLock {
-                withContext(Dispatchers.IO) {
-                    val old = loadStory(companionId) ?: StoryState(companionId)
-                    val next = old.copy(pendingTurns = (old.pendingTurns + turn).takeLast(STORY_PENDING_MAX))
-                    storyCache[companionId] = next
-                    store.saveStoryState(MemoryScope.COMPANION, companionId, next)
-                    dbg("[剧情] 记录一轮 待摘要=${next.pendingTurns.size}/$STORY_SUMMARY_EVERY_TURNS")
-                    next.pendingTurns.size >= STORY_SUMMARY_EVERY_TURNS
-                }
-            }
-            if (shouldSummarize) launchStorySummary(companionId, companionName)
-        }.onFailure { logE("记录剧情轮数失败", it) }
-    }
-
-    private fun launchStorySummary(companionId: Long, companionName: String) {
-        if (System.currentTimeMillis() < (summaryRetryAt[companionId] ?: 0L)) {
-            dbg("[剧情摘要] 冷却中，跳过")
-            return
-        }
-        if (!summarizing.add(companionId)) {
-            dbg("[剧情摘要] 已有摘要在进行，跳过")
-            return
-        }
-        ioScope.launch {
-            try {
-                summarizeStory(companionId, companionName)
-            } finally {
-                summarizing.remove(companionId)
-            }
-        }
-    }
-
-    private suspend fun summarizeStory(companionId: Long, companionName: String) {
-        val snapshot = loadStory(companionId) ?: return
-        val batch = snapshot.pendingTurns
-        if (batch.isEmpty()) return
-
-        val prompt = buildString {
-            appendLine("把新对话并入旧摘要，写出更新后的摘要。只记录发生了什么：谁说了什么、做了什么、约定了什么。")
-            appendLine("不要评价，不要分析，不要猜测心理，200字以内。")
-            appendLine("不要照抄原话，不要使用引号，用自己的话概括。")
-            appendLine()
-            appendLine("示例：")
-            appendLine("旧摘要：用户第一次来找${companionName}聊天。")
-            appendLine("新对话：")
-            appendLine("用户：我今天考试没考好。")
-            appendLine("${companionName}：别难过，我陪你。")
-            appendLine("更新后的摘要：用户第一次来找${companionName}聊天，说自己今天考试没考好，${companionName}安慰了用户，说会陪着用户。")
-            appendLine()
-            appendLine("旧摘要：${snapshot.summary.ifBlank { "（无）" }}")
-            appendLine("新对话：")
-            batch.forEach { appendLine(it) }
-            append("更新后的摘要：")
-        }
-
-        // 摘要严格跟随全局模式（AI 页「云端或本地」）：本地模式用本地模型，云端模式用云端 API，互不回退
-        val localMode = AppSettingsStore(context).getAiModeLocal()
-        val local = if (localMode) ServiceRegistry.get(LocalModelProvider::class.java)?.takeIf { it.isAvailable() } else null
-        if (localMode && local == null) {
-            dbg("[剧情摘要] 本地模式但本地模型未启用，这次不做摘要")
-            return
-        }
-        dbg("[剧情摘要] 开始 companion=$companionId 待摘要=${batch.size}轮 提示词=${prompt.length}字 通道=${if (local != null) "本地模型" else "云端API"}")
-        val raw = runCatching {
-            if (local != null) {
-                withTimeoutOrNull(TimeoutBudgets.STORY_SUMMARY_LOCAL_MS) {
-                    local.generateResponse(prompt, STORY_SUMMARY_SYSTEM)
-                }
-            } else {
-                val api = ServiceRegistry.get(AiServiceProvider::class.java)
-                withTimeoutOrNull(TimeoutBudgets.STORY_SUMMARY_API_MS) { api?.callSummary(prompt) }
-            }
-        }.onFailure { logE("[剧情摘要] 调用异常", it) }.getOrNull()
-        if (raw == null) dbg("[剧情摘要] 无返回（超时、异常或接口不可用）")
-
-        val cleaned = raw.orEmpty()
-            .replace(Regex("(?is)<think[^>]*>[\\s\\S]*?</think\\s*>"), "")
-            .trim()
-            .removePrefix("更新后的摘要：").removePrefix("更新后的摘要:")
-            .replace(Regex("[\"“”]"), "")
-            .substringBefore("新对话").substringBefore("旧摘要").substringBefore("\n\n")
-            .trim()
-            .take(STORY_SUMMARY_MAX_CHARS)
-        val badMarker = STORY_SUMMARY_BAD_MARKERS.firstOrNull { cleaned.contains(it) }
-        if (cleaned.length < 20 || badMarker != null) {
-            summaryRetryAt[companionId] = System.currentTimeMillis() + STORY_SUMMARY_RETRY_COOLDOWN_MS
-            val why = if (cleaned.length < 20) "过短(${cleaned.length}字)" else "含禁用词「$badMarker」"
-            dbg("[剧情摘要] 被拒绝：$why，冷却5分钟")
-            dbgContent("[剧情摘要] 被拒绝的原始输出=${raw.orEmpty().take(300)}")
-            return
-        }
-
-        getLock(MemoryScope.COMPANION, companionId).withLock {
-            withContext(Dispatchers.IO) {
-                val current = loadStory(companionId) ?: return@withContext
-                // 摘要期间如果剧情被清空/重新开始，待摘要轮次已变，丢弃这份过期摘要
-                if (current.pendingTurns.take(batch.size) != batch) {
-                    dbg("[剧情摘要] 丢弃：摘要期间剧情已被清空或变化")
-                    return@withContext
-                }
-                val next = current.copy(
-                    summary = cleaned,
-                    pendingTurns = current.pendingTurns.drop(batch.size)
-                )
-                storyCache[companionId] = next
-                store.saveStoryState(MemoryScope.COMPANION, companionId, next)
-                dbg("[剧情摘要] 已保存 ${cleaned.length}字，剩余待摘要=${next.pendingTurns.size}轮")
-                dbgContent("[剧情摘要] 摘要内容：$cleaned")
-            }
-        }
-    }
-
-    override suspend fun clearStoryContext(companionId: Long) {
-        runCatching {
-            getLock(MemoryScope.COMPANION, companionId).withLock {
-                storyCache.remove(companionId)
-                withContext(Dispatchers.IO) { store.deleteStoryState(MemoryScope.COMPANION, companionId) }
-            }
-        }.onFailure { logE("清除剧情状态失败", it) }
-    }
-
-        /** 记忆管理页用：读取剧情摘要原文，没有则返回空串。 */
-        override suspend fun getStorySummary(companionId: Long): String = withContext(Dispatchers.IO) {
-        loadStory(companionId)?.summary.orEmpty()
-    }
-
-    /** 记忆管理页用：手动修改剧情摘要，保留还没摘要的待处理对话。 */
-    override suspend fun setStorySummary(companionId: Long, summary: String) {
-        runCatching {
-            getLock(MemoryScope.COMPANION, companionId).withLock {
-                withContext(Dispatchers.IO) {
-                    val old = loadStory(companionId) ?: StoryState(companionId)
-                    val next = old.copy(summary = summary.trim())
-                    storyCache[companionId] = next
-                    store.saveStoryState(MemoryScope.COMPANION, companionId, next)
-                }
-            }
-        }.onFailure { logE("修改剧情摘要失败", it) }
-    }
     
     /**
      * 从对话中提取并保存记忆
