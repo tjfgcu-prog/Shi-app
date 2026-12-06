@@ -10,6 +10,8 @@ import com.lianyu.ai.common.text.MessageSegmenter
 import com.lianyu.ai.database.model.ChatMessage
 import com.lianyu.ai.database.repository.ChatRepository
 import com.lianyu.ai.domain.MemoryProvider
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.feature.chat.data.ChatContextResolver
 import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
@@ -64,6 +66,7 @@ class AiResponseFinalizer(
     private val companionId: Long,
     private val chatRepository: ChatRepository,
     private val memoryProvider: MemoryProvider,
+    private val summaryProvider: SummaryProvider,
     private val stickerManager: StickerManager,
     private val chatDetailSettingsStore: ChatDetailSettingsStore,
     private val appSettingsStore: AppSettingsStore,
@@ -174,14 +177,23 @@ class AiResponseFinalizer(
 
         
 
+        // 摘要：每轮都记录（常开，不可关）；累积 5 轮后自动生成，云端后台并行、本地排队
+        if (userContentForMemory != null && aiContent.isNotBlank()) {
+            runCatching {
+                val companionName = companionInfoProvider?.invoke()?.name ?: "角色"
+                summaryProvider.recordTurn(
+                    SummaryScope.COMPANION, companionId, companionName,
+                    userContentForMemory, listOf(companionName to aiContent)
+                )
+            }.onFailure {
+                SecureLog.e("ChatViewModel", "Summary record failed: ${it.message}")
+            }
+        }
+
         // Save memory
         if (userContentForMemory != null && aiContent.isNotBlank()) {
             runCatching {
                 withTimeoutOrNull(TimeoutBudgets.CHAT_VM_MEMORY_EXTRACT_MS) {
-                    val companionName = companionInfoProvider?.invoke()?.name ?: "角色"
-                                        if (settings.storyModeEnabled) {
-                        memoryProvider.recordStoryTurn(companionId, companionName, userContentForMemory, aiContent)
-                                        }
                     // 角色扮演模式下对话是剧情，不是现实信息：不做"我叫/我喜欢"这类规则提取，避免把剧情里的话当成真人资料
                     if (!settings.roleplayMode) {
                         memoryProvider.extractAndSaveFromConversation(userContentForMemory, aiContent, companionId, groupId = null)

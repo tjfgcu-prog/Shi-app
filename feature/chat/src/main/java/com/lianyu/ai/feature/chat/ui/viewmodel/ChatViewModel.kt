@@ -37,6 +37,9 @@ import com.lianyu.ai.domain.AiCompanionInfo
 import com.lianyu.ai.domain.AiChatMessage
 import com.lianyu.ai.domain.AiMessageType
 import com.lianyu.ai.domain.AiResponse
+import com.lianyu.ai.domain.LocalModelStatus
+import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.UserProfileProvider
@@ -108,6 +111,7 @@ class ChatViewModel(
     private val companionRepository = CompanionRepository(database.companionDao())
     private val apiConfigRepository = ApiConfigRepository(database.apiConfigDao())
     private val memoryProvider = ServiceRegistry.getOrThrow(MemoryProvider::class.java)
+    private val summaryProvider = ServiceRegistry.getOrThrow(SummaryProvider::class.java)
     private val userRepository = ServiceRegistry.get(UserRepository::class.java)
     private val stickerManager = StickerManager.getInstance(application)
     private val aiService = ServiceRegistry.get(AiServiceProvider::class.java)
@@ -189,6 +193,17 @@ class ChatViewModel(
     val events: SharedFlow<ChatUiEvent> = _events.asSharedFlow()
 
     companion object {
+        // ── 本地模式提示词 ──
+        /** 本地历史一次最多取多少条消息再按轮分组（够 10 轮，每轮可能有多个气泡）。 */
+        private const val LOCAL_HISTORY_FETCH = 100
+        /** 本地历史窗口：正常 5 轮（含这次要回复的这一轮），摘要失败时最多放宽到 10 轮。 */
+        private const val LOCAL_HISTORY_ROUNDS = 5
+        private const val LOCAL_HISTORY_ROUNDS_MAX = 10
+        /** 本地提示词里「系统提示词」的字数上限。 */
+        private const val LOCAL_SYSTEM_PROMPT_MAX = 2000
+        /** 算上下文预算时给回复和指令留的 token 数。 */
+        private const val LOCAL_OUTPUT_RESERVE_TOKENS = 700
+
         // 追问触发判断正则
         private val QUESTION_REGEX = Regex("[?？]|吗|呢|什么|怎么|为什么|多少|哪|谁|几|是不是|有没有|能不能|会不会|要不要|好不好")
     }
@@ -218,6 +233,20 @@ class ChatViewModel(
 
     private val _isRegenerating = MutableStateFlow(false)
     val isRegenerating: StateFlow<Boolean> = _isRegenerating.asStateFlow()
+
+    // 本地模式：上一轮触发的摘要还没做完时，这条消息要先等它，期间聊天里显示「正在整理摘要…」
+    private val _isSummarizing = MutableStateFlow(false)
+    val isSummarizing: StateFlow<Boolean> = _isSummarizing.asStateFlow()
+
+    private suspend fun awaitLocalSummary() {
+        if (!summaryProvider.localSummaryBusy.value) return
+        _isSummarizing.value = true
+        try {
+            summaryProvider.awaitLocalSummaryIdle()
+        } finally {
+            _isSummarizing.value = false
+        }
+    }
 
     private val _reasoningText = MutableStateFlow("")
     val reasoningText: StateFlow<String> = _reasoningText.asStateFlow()
@@ -517,71 +546,78 @@ class ChatViewModel(
     private fun ChatMessage.localText(): String =
         if (type == MessageType.IMAGE) "[图片]" else content
 
-    private suspend fun generateWithLocalModel(
-        companion: CompanionEntity,
-        history: List<ChatMessage>
-    ): String {
-        val sortedHistory = history.sortedBy { it.timestamp }
-        val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.localText() ?: ""
+    /** 本地模型当前加载的上下文长度（token）；读不到时按 8K 算（AI 页的默认值）。 */
+    private fun localContextLength(provider: LocalModelProvider): Int = when (val st = provider.getStatus()) {
+        is LocalModelStatus.Loaded -> st.contextLength
+        is LocalModelStatus.Generating -> st.contextLength
+        else -> 8192
+    }
+
+    /**
+     * 本地模型回复。提示词 = 角色设定 + 我的信息 + 摘要 + 近 5 轮历史（另有规则、问到时间才注入的时间；
+     * 角色扮演模式下再加世界书和状态卡）。
+     *
+     * 历史按「轮」取：一轮 = 用户这次发的（合并后）消息 + 对方的整段回复，不管拆成几个气泡。
+     * 保护：上次摘要失败时，没被摘要覆盖的更早轮次也带上（最多 10 轮）；
+     * 上下文长度（如 4K）放不下时，先裁掉最旧的轮次。
+     */
+    private suspend fun generateWithLocalModel(companion: CompanionEntity): String {
+        val localProvider = ServiceRegistry.get(LocalModelProvider::class.java)
+            ?: throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
+
+        // 历史自己取一批最近消息（本地不跟随「对话上下文条数」，那是云端的设置），再按轮分组
+        val recent = contextResolver.getShortHistoryForAi(companion.id, LOCAL_HISTORY_FETCH)
+            .filterNot { !it.isFromUser && it.content.replace("\u200B", "").isBlank() }
+            .sortedBy { it.timestamp }
+        val lastUserMessage = recent.lastOrNull { it.isFromUser }?.localText() ?: ""
         val innerThoughtEnabled = appSettingsStore.getInnerThoughtEnabled(companion.id)
 
         val name = companion.name
-        val personality = companion.personality?.take(300) ?: ""
-        val speakingStyle = companion.speakingStyle?.take(100) ?: ""
-        val backstory = companion.backstory?.take(200) ?: ""
-
-        // [FIX 3] 记忆条数从 3 提到 8，字符预算从 500 提到 1500。
-        // MemoryManager 内部本来就有短期/中期/长期分层 + importance 排序 + 分类（事实/情感/偏好/事件/习惯/关系），
-        // 瓶颈只在这里的 limit 和 take() 太小，架构不用改。
-        val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, 8).take(1500)
-        val storyContext = memoryProvider.getStoryContext(companion.id).take(1200)
         val userProfileText = userRepository?.getEffectiveSelfProfile(companion.id)?.toPromptText().orEmpty()
-        
-        // [FIX 2] 核心修复：之前这里完全没用到 sortedHistory，只取了 lastUserMessage 传给模型，
-        // 导致模型看不到之前几轮聊了什么。现在把最近若干轮对话拼成文本一起传进去。
-        // 20条消息 + 2500字符双重限制，避免长角色卡场景把 context 挤爆（8192 token 下留给
-        // 系统提示词、记忆、回复本身的空间也要够）。
-        val recentTurns = sortedHistory.takeLast(20)
-        val historyText = buildString {
-            recentTurns.forEach { msg ->
+        val summaryContext = summaryProvider.getSummaryContext(SummaryScope.COMPANION, companion.id)
+
+        // 窗口：正常 5 轮（含这次要回复的这一轮）；摘要失败时把没被覆盖的轮次也带上，最多 10 轮
+        val uncovered = summaryProvider.getUncoveredTurnCount(SummaryScope.COMPANION, companion.id)
+        val windowRounds = (uncovered + 1).coerceIn(LOCAL_HISTORY_ROUNDS, LOCAL_HISTORY_ROUNDS_MAX)
+        val roundTexts = splitIntoRounds(recent).takeLast(windowRounds).map { round ->
+            round.joinToString("\n") { msg ->
                 val role = if (msg.isFromUser) "用户" else name
-                appendLine("$role：${msg.localText()}")
+                "$role：${msg.localText()}"
             }
-        }.takeLast(2500)
+        }
+
+        // 角色设定读法同云端：填了「系统提示词」就用它（上限 2000 字），否则用性格、说话风格、背景
+        val customPrompt = companion.systemPrompt?.trim().orEmpty()
+        val personaText = buildString {
+            if (customPrompt.isNotBlank()) {
+                appendLine("【角色设定】")
+                appendLine(customPrompt.take(LOCAL_SYSTEM_PROMPT_MAX))
+            } else {
+                companion.personality?.trim()?.takeIf { it.isNotBlank() }?.let { appendLine("性格：${it.take(300)}") }
+                companion.speakingStyle?.trim()?.takeIf { it.isNotBlank() }?.let { appendLine("说话风格：${it.take(100)}") }
+                companion.backstory?.trim()?.takeIf { it.isNotBlank() }?.let { appendLine("背景：${it.take(200)}") }
+            }
+        }
 
         // 角色扮演模式：身份、世界书、状态卡和回复规则换成角色扮演的一套
         val roleplay = ServiceRegistry.get(com.lianyu.ai.domain.RoleplayProvider::class.java)
-            ?.getPrompt(companionId, name, historyText + "\n" + lastUserMessage)
+            ?.getPrompt(companionId, name, roundTexts.joinToString("\n") + "\n" + lastUserMessage)
         val systemPrompt = if (roleplay != null) buildString {
             appendLine(roleplay.identityLine)
-            if (personality.isNotBlank()) appendLine("性格：$personality")
-            if (speakingStyle.isNotBlank()) appendLine("说话风格：$speakingStyle")
-            if (backstory.isNotBlank()) appendLine("背景：$backstory")
+            append(personaText)
             if (userProfileText.isNotBlank()) appendLine("\n$userProfileText")
-            if (memoryContext.isNotBlank()) appendLine("\n关于用户的记忆：$memoryContext")
-            if (storyContext.isNotBlank()) appendLine("\n$storyContext")
+            if (summaryContext.isNotBlank()) appendLine("\n$summaryContext")
             if (roleplay.contextText.isNotBlank()) appendLine("\n${roleplay.contextText}")
             appendLine()
             append(roleplay.rulesText)
         } else buildString {
             appendLine(RolePromptProvider.getIdentityLine(name))
-            if (personality.isNotBlank()) {
-                appendLine("性格：$personality")
-            }
-            if (speakingStyle.isNotBlank()) {
-                appendLine("说话风格：$speakingStyle")
-            }
-            if (backstory.isNotBlank()) {
-                appendLine("背景：$backstory")
-            }
+            append(personaText)
             if (userProfileText.isNotBlank()) {
                 appendLine("\n$userProfileText")
             }
-            if (memoryContext.isNotBlank()) {
-                appendLine("\n关于用户的记忆：$memoryContext")
-            }
-            if (storyContext.isNotBlank()) {
-                appendLine("\n$storyContext")
+            if (summaryContext.isNotBlank()) {
+                appendLine("\n$summaryContext")
             }
             appendLine()
             appendLine("回复规则：")
@@ -614,10 +650,21 @@ class ChatViewModel(
             }
         }
 
-        val localProvider = ServiceRegistry.get(LocalModelProvider::class.java)
-            ?: throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
-        // [FIX 2] prompt 不再只传最后一句用户消息，而是传"最近对话记录 + 明确指令"，
-        // 让 GgufLocalModel 拼出来的 <|im_start|>user...<|im_end|> 块里包含完整上下文。
+        // 上下文长度保护：放不下时先裁掉最旧的轮次（至少留最新一轮）。
+        // 字数当 token 估（中文最坏约 1 字 1 token），留出回复和指令的空间。
+        val budgetChars = (localContextLength(localProvider) - LOCAL_OUTPUT_RESERVE_TOKENS).coerceAtLeast(1024)
+        var keepFrom = 0
+        var historyChars = roundTexts.sumOf { it.length + 1 }
+        while (keepFrom < roundTexts.size - 1 && systemPrompt.length + historyChars > budgetChars) {
+            historyChars -= roundTexts[keepFrom].length + 1
+            keepFrom++
+        }
+        if (keepFrom > 0) {
+            ChatDebugLog.log("[ChatVM] 本地上下文放不下，裁掉最旧 $keepFrom 轮，剩 ${roundTexts.size - keepFrom} 轮")
+        }
+        val historyText = roundTexts.drop(keepFrom).joinToString("\n")
+
+        // prompt = 最近若干轮对话记录 + 明确指令，让 GgufLocalModel 拼出来的 user 块里包含完整上下文
         val localPrompt = "$historyText\n请以${name}的身份，直接针对用户最后一句话自然地回复，不要重复历史内容。"
         // 临时诊断：查清模型输出异常的原因后删除这一行
         ChatDebugLog.log("[LOCAL-PROMPT] system=\n$systemPrompt\n---user=\n$localPrompt")
@@ -681,6 +728,9 @@ class ChatViewModel(
             _events.tryEmit(ChatUiEvent.Error(hint))
             return@doSendMessage
         }
+
+        // 本地模式：摘要排队中就先等它做完（超时或失败会放行，不会卡住聊天）；云端摘要在后台并行，不等
+        if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
 
         // cancel已由消费者端统一处理（新批次开始时取消旧批次的AI Job），此处不再重复cancel
 
@@ -765,7 +815,7 @@ class ChatViewModel(
                 } ?: throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
             } else if (localMode) {
                 AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                    generateWithLocalModel(companion, history)
+                    generateWithLocalModel(companion)
                 } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
             } else {
                 val historyForAi = history.toAiChatMessages()
@@ -830,6 +880,7 @@ class ChatViewModel(
         companionId = companionId,
         chatRepository = chatRepository,
         memoryProvider = memoryProvider,
+        summaryProvider = summaryProvider,
         stickerManager = stickerManager,
         chatDetailSettingsStore = chatDetailSettingsStore,
         appSettingsStore = appSettingsStore,
@@ -851,7 +902,7 @@ class ChatViewModel(
             try {
                 chatRepository.clearChatHistory(companionId)
                 VoiceSynthQueue.discardCompanion(companionId)
-                memoryProvider.clearStoryContext(companionId)
+                summaryProvider.clear(SummaryScope.COMPANION, companionId)
                 _olderMessages.value = emptyList()
                 _reachedEnd = false
                 SecureLog.i("ChatViewModel", "Chat history cleared for companion=$companionId")
@@ -892,6 +943,8 @@ class ChatViewModel(
                 _events.tryEmit(ChatUiEvent.Error(hint))
                 return@launch
             }
+            // 本地模式：摘要排队中就先等它做完（超时或失败会放行）
+            if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
             _isRegenerating.value = true
             try {
                 VoiceSynthQueue.discard(targetMessage.id)
@@ -905,7 +958,7 @@ class ChatViewModel(
                 val localMode = appSettingsStore.getAiModeLocal()
                 val aiResponse = if (localMode) {
                     AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                        generateWithLocalModel(companion, allMessages)
+                        generateWithLocalModel(companion)
                     } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
                 } else {
                     withTimeoutOrNull(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
