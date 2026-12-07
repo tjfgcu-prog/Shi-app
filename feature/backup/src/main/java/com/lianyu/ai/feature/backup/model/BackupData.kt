@@ -23,6 +23,7 @@ import kotlinx.serialization.Serializable
  * @param selfProfile 我的信息（null 表示备份里没有，导入时不改动）
  * @param companionExtras 各角色的"这个角色眼中的我"、摘要、角色扮演设置（null 同上）
  * @param groupSummaries 各群聊的摘要（null 同上）
+ * @param groupMemberProfiles 各群聊里每个成员的设定（null 同上）
  * @param memories 各角色/群聊的长期记忆（null 同上）
  * @param worldBookJson 世界书全部条目的 JSON 文本（null 同上）
  */
@@ -42,7 +43,8 @@ data class BackupData(
     val companionExtras: List<CompanionExtraSnapshot>? = null,
     val memories: List<MemorySnapshot>? = null,
     val worldBookJson: String? = null,
-    val groupSummaries: List<GroupSummarySnapshot>? = null
+    val groupSummaries: List<GroupSummarySnapshot>? = null,
+    val groupMemberProfiles: List<GroupMemberProfileSnapshot>? = null
 )
 
 @Serializable
@@ -125,6 +127,18 @@ data class CompanionExtraSnapshot(
     @SerialName("storySummary") val summary: String = "",
     /** null 表示备份里没有（旧备份），导入时不改动 */
     val roleplay: RoleplaySettingsSnapshot? = null
+)
+
+/** 某个群里某个成员的设定（建群时从单聊复制，之后独立）。 */
+@Serializable
+data class GroupMemberProfileSnapshot(
+    val groupId: Long,
+    val companionId: Long,
+    val personality: String = "",
+    val speakingStyle: String = "",
+    val backstory: String = "",
+    val systemPrompt: String = "",
+    val attitudeToUser: String = ""
 )
 
 /** 单个群聊的摘要（每个群一份）。 */
