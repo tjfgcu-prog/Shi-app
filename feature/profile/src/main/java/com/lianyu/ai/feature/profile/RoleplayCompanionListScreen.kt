@@ -47,7 +47,7 @@ import com.lianyu.ai.uicommon.component.SettingsTopBar
 fun RoleplayCompanionListScreen(
     onNavigateBack: () -> Unit,
     onCompanionClick: (Long) -> Unit,
-    viewModel: SelfProfileViewModel = viewModel()
+    viewModel: RoleplayCompanionListViewModel = viewModel()
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val companions by viewModel.companions.collectAsState()

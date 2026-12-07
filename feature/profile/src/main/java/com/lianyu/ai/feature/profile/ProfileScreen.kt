@@ -66,7 +66,7 @@ import com.lianyu.ai.database.model.BannerTransform
 /**
  * 个人中心主页面 — 固定为 3 个卡片，位置不再随设置项数量变化：
  *   1. 顶部封面图大白框（点击上传，仅压缩尺寸不损画质）
- *   2. 个人资料卡（头像 + 昵称）
+ *   2. 个人资料卡：点头像换头像，点名字改名（这个名字就是角色看到的姓名），点其余白色区域进入「我的信息」
  *   3. 总设置入口
  *
  * 记忆管理、AI、主题模式、聊天背景等次要项
@@ -74,6 +74,8 @@ import com.lianyu.ai.database.model.BannerTransform
  */
 @Composable
 fun ProfileScreen(
+    // 我的信息（性别、年龄、体型、补充说明）
+    onMyInfoClick: () -> Unit,
     // 总设置
     onGeneralSettingsClick: () -> Unit,
 
@@ -170,7 +172,8 @@ fun ProfileScreen(
                     .padding(horizontal = 16.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(colorScheme.surfaceVariant)
-                    .clickable { imagePicker.launch("image/*") }
+                    // 点头像、点名字各有自己的响应，点卡片其余区域进入「我的信息」
+                    .clickable(onClick = onMyInfoClick)
                     .padding(horizontal = 24.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

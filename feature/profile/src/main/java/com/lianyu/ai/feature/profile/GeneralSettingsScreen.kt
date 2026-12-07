@@ -77,7 +77,6 @@ import kotlinx.coroutines.launch
 /**
  * 总设置页 — 收纳全部次要设置项，按功能领域分组。
  *
- *   0. 自己设定    — 我的信息、各角色专属设定
  *   1. 记忆与管理  — 记忆管理、角色扮演设置（点进去选角色头像，设置该角色的角色扮演）
  *   2. AI 与互动  — AI、语音、线程、病娇模式
  *   3. 实时日志    — 应用所有日志集中在这里
@@ -86,9 +85,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun GeneralSettingsScreen(
     onNavigateBack: () -> Unit,
-        // 自己设定
-    onSelfProfileClick: () -> Unit,
-    
+
     // 记忆与管理
     onMemoryClick: () -> Unit,
     // AI配置
@@ -128,14 +125,6 @@ fun GeneralSettingsScreen(
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            // === 自己设定（最顶部，记忆管理上方）===
-                SelfSettingsCard(
-                isVisible = isVisible,
-                onSelfProfileClick = onSelfProfileClick
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-            
             // === 记忆与管理 ===
             SolidMenuGroup(
                 items = listOf(
