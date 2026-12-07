@@ -69,6 +69,7 @@ Pass arguments via navigation path parameters, not global state.
 - Room database, **current version 21**.
 - Entities: `CompanionEntity`, `ChatMessage`, `ChatGroup`, `GroupMessage`, `ApiConfig`, `TokenUsage`.
 - Long-term memory is not in Room: `feature:memory` (`MemoryStore`) keeps it as files.
+- Group member settings (personality, speaking style, background, system prompt, attitude toward the user) are stored per group per member in a DataStore JSON (`GroupMemberProfileStore` in `core:common`): copied from the single-chat companion when the group is created, independent afterwards, edited in the group detail page, included in backups. Name, avatar and age still follow the single-chat companion.
 - Summaries live in `feature:summary` (`SummaryManager` implements `SummaryProvider`, one JSON file per companion / per group under `filesDir/summary`). Always on: every 5 rounds the old summary plus the new rounds are rolled into a new summary. Cloud mode summarizes in the background (max 1000 chars); local mode queues it behind the GGUF model (max 400 chars) and the next message waits for it (`localSummaryBusy` / `awaitLocalSummaryIdle`). A failed or timed-out summary keeps the old one and cools down for 5 minutes.
 
 ### Cross-Feature Communication (`core:domain`)
