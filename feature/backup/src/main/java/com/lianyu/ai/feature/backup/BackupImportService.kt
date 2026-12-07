@@ -6,7 +6,6 @@ import com.lianyu.ai.common.DeviceIdProvider
 import com.lianyu.ai.database.AppDatabase
 import com.lianyu.ai.database.model.*
 import com.lianyu.ai.database.repository.ChatMessageCrypto
-import com.lianyu.ai.common.UserSelfProfile
 import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.RoleplayProvider
@@ -135,7 +134,7 @@ class BackupImportService(private val context: Context) {
         val extraById = extras.associateBy { it.companionId }
         val newIds = data.companions.map { it.id }
 
-        // 备份里没有的旧角色：清掉它们的专属设定和摘要，避免残留
+        // 备份里没有的旧角色：清掉它们的"这个角色眼中的我"和摘要，避免残留
         (oldCompanionIds - newIds.toSet()).forEach { id ->
             userRepository.clearCompanionSelfProfile(id)
             summaryProvider?.clear(SummaryScope.COMPANION, id)
@@ -143,7 +142,8 @@ class BackupImportService(private val context: Context) {
         // 备份里的角色：按备份覆盖
         newIds.forEach { id ->
             val extra = extraById[id]
-            userRepository.updateCompanionSelfProfile(id, extra?.selfProfile ?: UserSelfProfile())
+            userRepository.setCompanionSelfViewEnabled(id, extra?.selfViewEnabled ?: false)
+            userRepository.setCompanionSelfNote(id, extra?.selfViewNote.orEmpty())
             summaryProvider?.clear(SummaryScope.COMPANION, id)
             if (extra != null && extra.summary.isNotBlank()) {
                 summaryProvider?.setSummary(SummaryScope.COMPANION, id, extra.summary)

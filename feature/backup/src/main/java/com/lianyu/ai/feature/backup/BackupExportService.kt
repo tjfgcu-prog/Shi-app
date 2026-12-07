@@ -45,7 +45,7 @@ class BackupExportService(private val context: Context) {
             groupMessages.addAll(raw.map { ChatMessageCrypto.decryptFromStorage(it).toSnapshot() })
         }
 
-        // 新增数据：我的信息、各角色专属设定、摘要（单聊和群聊）、角色扮演设置、长期记忆、世界书
+        // 新增数据：我的信息、各角色的"这个角色眼中的我"、摘要（单聊和群聊）、角色扮演设置、长期记忆、世界书
         val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(context)
         val memoryProvider = ServiceRegistry.get(MemoryProvider::class.java)
         val summaryProvider = ServiceRegistry.get(SummaryProvider::class.java)
@@ -54,7 +54,8 @@ class BackupExportService(private val context: Context) {
         val companionExtras = companions.map { c ->
             CompanionExtraSnapshot(
                 companionId = c.id,
-                selfProfile = userRepository.getCompanionSelfProfile(c.id),
+                selfViewEnabled = userRepository.isCompanionSelfViewEnabled(c.id),
+                selfViewNote = userRepository.getCompanionSelfNote(c.id),
                 summary = summaryProvider?.getSummary(SummaryScope.COMPANION, c.id).orEmpty(),
                 roleplay = roleplayById[c.id]
             )
