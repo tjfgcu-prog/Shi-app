@@ -2,6 +2,7 @@ package com.lianyu.ai.feature.backup
 
 import android.content.Context
 import com.lianyu.ai.common.DeviceIdProvider
+import com.lianyu.ai.common.GroupMemberProfileStore
 import com.lianyu.ai.database.AppDatabase
 import com.lianyu.ai.database.model.ChatMessage
 import com.lianyu.ai.database.model.GroupMessage
@@ -45,7 +46,7 @@ class BackupExportService(private val context: Context) {
             groupMessages.addAll(raw.map { ChatMessageCrypto.decryptFromStorage(it).toSnapshot() })
         }
 
-        // 新增数据：我的信息、各角色的"这个角色眼中的我"、摘要（单聊和群聊）、角色扮演设置、长期记忆、世界书
+        // 新增数据：我的信息、各角色的"这个角色眼中的我"、摘要（单聊和群聊）、群成员设定、角色扮演设置、长期记忆、世界书
         val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(context)
         val memoryProvider = ServiceRegistry.get(MemoryProvider::class.java)
         val summaryProvider = ServiceRegistry.get(SummaryProvider::class.java)
@@ -74,6 +75,15 @@ class BackupExportService(private val context: Context) {
             }
         }
         val worldBookJson = ServiceRegistry.get(RoleplayProvider::class.java)?.exportWorldBookJson()
+        val groupMemberProfiles = GroupMemberProfileStore(context).exportAll().flatMap { (groupId, members) ->
+            members.map { (companionId, p) ->
+                GroupMemberProfileSnapshot(
+                    groupId = groupId, companionId = companionId,
+                    personality = p.personality, speakingStyle = p.speakingStyle, backstory = p.backstory,
+                    systemPrompt = p.systemPrompt, attitudeToUser = p.attitudeToUser
+                )
+            }
+        }
         // 摘要模块没注册（取不到）时整项留空，导入时就不会动现有群摘要
         val groupSummaries = summaryProvider?.let { provider ->
             chatGroups.mapNotNull { g ->
@@ -97,7 +107,8 @@ class BackupExportService(private val context: Context) {
             companionExtras = companionExtras,
             memories = memories,
             worldBookJson = worldBookJson,
-            groupSummaries = groupSummaries
+            groupSummaries = groupSummaries,
+            groupMemberProfiles = groupMemberProfiles
         )
     }
 }

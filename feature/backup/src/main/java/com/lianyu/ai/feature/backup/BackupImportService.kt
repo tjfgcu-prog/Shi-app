@@ -3,6 +3,8 @@ package com.lianyu.ai.feature.backup
 import android.content.Context
 import androidx.room.withTransaction
 import com.lianyu.ai.common.DeviceIdProvider
+import com.lianyu.ai.common.GroupMemberProfile
+import com.lianyu.ai.common.GroupMemberProfileStore
 import com.lianyu.ai.database.AppDatabase
 import com.lianyu.ai.database.model.*
 import com.lianyu.ai.database.repository.ChatMessageCrypto
@@ -129,6 +131,7 @@ class BackupImportService(private val context: Context) {
         restoreMemories(data, oldCompanionIds, oldGroupIds, memoryProvider)
         data.worldBookJson?.let { ServiceRegistry.get(RoleplayProvider::class.java)?.replaceWorldBookJson(it) }
         restoreGroupSummaries(data, oldGroupIds, summaryProvider)
+        restoreGroupMemberProfiles(data)
 
         val extras = data.companionExtras ?: return
         val extraById = extras.associateBy { it.companionId }
@@ -155,6 +158,20 @@ class BackupImportService(private val context: Context) {
                 extras.mapNotNull { e -> e.roleplay?.let { e.companionId to it } }.toMap()
             } else null
         )
+    }
+
+    /** 恢复群成员设定。备份里没有这一项（旧备份）时不改动；有的话整份按备份替换。 */
+    private suspend fun restoreGroupMemberProfiles(data: BackupData) {
+        val snapshots = data.groupMemberProfiles ?: return
+        val all = snapshots.groupBy { it.groupId }.mapValues { (_, list) ->
+            list.associate { s ->
+                s.companionId to GroupMemberProfile(
+                    personality = s.personality, speakingStyle = s.speakingStyle, backstory = s.backstory,
+                    systemPrompt = s.systemPrompt, attitudeToUser = s.attitudeToUser
+                )
+            }
+        }
+        GroupMemberProfileStore(context).replaceAll(all)
     }
 
     /** 恢复群聊摘要。备份里没有这一项（旧备份）时不改动现有摘要；有的话按备份替换。 */
