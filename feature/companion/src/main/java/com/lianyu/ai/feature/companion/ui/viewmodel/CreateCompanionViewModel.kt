@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 
+import com.lianyu.ai.common.GroupMemberProfileStore
 import com.lianyu.ai.database.DefaultCompanionSeeder
 import com.lianyu.ai.database.model.CompanionEntity
 import com.lianyu.ai.database.repository.CompanionRepository
@@ -109,6 +110,8 @@ class CreateCompanionViewModel(application: Application) : AndroidViewModel(appl
             repository.deleteCompanion(companion)
             ServiceRegistry.get(MemoryProvider::class.java)?.deleteCompanionMemories(companion.id)
             ServiceRegistry.get(SummaryProvider::class.java)?.clear(SummaryScope.COMPANION, companion.id)
+            // 它在各个群里的群内设定也一并清掉
+            GroupMemberProfileStore(getApplication()).removeCompanion(companion.id)
             ServiceRegistry.get(UserRepository::class.java)?.clearCompanionSelfProfile(companion.id)
         }
     }
