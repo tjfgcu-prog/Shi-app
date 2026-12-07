@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.lianyu.ai.common.GroupMemberProfile
 import com.lianyu.ai.database.model.CompanionEntity
 import com.lianyu.ai.feature.groupchat.GroupChatViewModel
 import com.lianyu.ai.feature.groupchat.GroupChatViewModelFactory
@@ -75,6 +76,9 @@ fun GroupDetailScreen(
 
 val groupData by viewModel.groupData.collectAsState()
     val companions by viewModel.allCompanions.collectAsState()
+    val memberProfiles by viewModel.memberProfiles.collectAsState()
+    // 正在编辑群内设定的成员
+    var editingMember by remember { mutableStateOf<CompanionEntity?>(null) }
 
     var showDeleteDialog by remember { mutableStateOf(false) }
 var showEditNameDialog by remember { mutableStateOf(false) }
@@ -98,6 +102,7 @@ var newGroupName by remember { mutableStateOf("") }
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -232,7 +237,11 @@ var newGroupName by remember { mutableStateOf("") }
                         modifier = Modifier.padding(bottom = 12.dp)
                     )
                     activeCompanions.forEach { companion ->
-                        GroupMemberItem(companion = companion)
+                        GroupMemberItem(
+                            companion = companion,
+                            profile = memberProfiles[companion.id],
+                            onClick = { editingMember = companion }
+                        )
                         Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
@@ -296,7 +305,17 @@ var newGroupName by remember { mutableStateOf("") }
             }
         }
     }
-    
+
+    // 成员群内设定（全屏页，盖在聊天信息上）
+    editingMember?.let { member ->
+        GroupMemberSettingsPage(
+            companion = member,
+            viewModel = viewModel,
+            onDismiss = { editingMember = null }
+        )
+    }
+    }
+
     // 删除确认对话框
     if (showDeleteDialog) {
         AlertDialog(
@@ -388,10 +407,14 @@ if (showClearHistoryDialog) {
 
 @Composable
 private fun GroupMemberItem(
-    companion: CompanionEntity
+    companion: CompanionEntity,
+    profile: GroupMemberProfile?,
+    onClick: () -> Unit
 ) {
+    // 副标题显示这个群里的性格设定（还没复制过就先显示单聊里的）
+    val personality = profile?.personality ?: companion.personality
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -418,21 +441,28 @@ private fun GroupMemberItem(
             }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = companion.name,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onBackground
             )
-            if (companion.personality.isNotBlank()) {
+            if (personality.isNotBlank()) {
                 Text(
-                    text = companion.personality,
+                    text = personality,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
             }
         }
+        // 点成员可以改他在这个群里的设定
+        Icon(
+            imageVector = Icons.Filled.Edit,
+            contentDescription = "编辑群内设定",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
