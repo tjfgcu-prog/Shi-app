@@ -21,7 +21,7 @@ import kotlinx.serialization.Serializable
 
  * @param tokenUsages Token 使用统计
  * @param selfProfile 我的信息（null 表示备份里没有，导入时不改动）
- * @param companionExtras 各角色的专属设定、摘要、角色扮演设置（null 同上）
+ * @param companionExtras 各角色的"这个角色眼中的我"、摘要、角色扮演设置（null 同上）
  * @param groupSummaries 各群聊的摘要（null 同上）
  * @param memories 各角色/群聊的长期记忆（null 同上）
  * @param worldBookJson 世界书全部条目的 JSON 文本（null 同上）
@@ -114,11 +114,13 @@ data class TokenUsageSnapshot(
     val deviceId: String = ""
 )
 
-/** 单个角色的新增数据：专属设定、摘要、角色扮演设置。 */
+/** 单个角色的新增数据："这个角色眼中的我"、摘要、角色扮演设置。 */
 @Serializable
 data class CompanionExtraSnapshot(
     val companionId: Long,
-    val selfProfile: UserSelfProfile = UserSelfProfile(),
+    // "这个角色眼中的我"：开关 + 该角色自己的补充说明
+    val selfViewEnabled: Boolean = false,
+    val selfViewNote: String = "",
     // 备份文件里沿用 storySummary 这个名字，旧备份里的摘要照样能恢复
     @SerialName("storySummary") val summary: String = "",
     /** null 表示备份里没有（旧备份），导入时不改动 */
