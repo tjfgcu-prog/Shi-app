@@ -31,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -61,6 +62,9 @@ import coil.compose.AsyncImage
 
 import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
 import com.lianyu.ai.common.AppSettingsStore
+import com.lianyu.ai.common.UserSelfProfile
+import com.lianyu.ai.database.repository.UserRepository
+import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.feature.chat.ui.viewmodel.ChatViewModel
 import com.lianyu.ai.feature.chat.ui.viewmodel.ChatViewModelFactory
 import com.lianyu.ai.uicommon.component.ChatBackgroundPickerDialog
@@ -313,6 +317,46 @@ fun ChatDetailScreen(
                             }
                         }
                     )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // 这个角色眼中的我：开=该角色用自己填的补充说明（完全替代「我的信息」里的，不影响其他角色）；
+            // 关=用「我的信息」里的。名字、性别、年龄、体型永远用「我的信息」。
+            val userRepository = remember { ServiceRegistry.get(UserRepository::class.java) }
+            if (userRepository != null) {
+                var selfViewEnabled by remember(companionId) { mutableStateOf(userRepository.isCompanionSelfViewEnabled(companionId)) }
+                var selfViewNote by remember(companionId) { mutableStateOf(userRepository.getCompanionSelfNote(companionId)) }
+                SectionTitle("这个角色眼中的我")
+                SettingsCard {
+                    SettingsToggleRow(
+                        title = "这个角色眼中的我",
+                        subtitle = if (selfViewEnabled) {
+                            "已开启：这个角色只看下面这份补充说明，不再看「我的信息」里的补充说明。名字、性别、年龄、体型仍用「我的信息」"
+                        } else {
+                            "开启后，这个角色可以有自己的补充说明；关闭时用「我的信息」里的补充说明"
+                        },
+                        checked = selfViewEnabled,
+                        onCheckedChange = { v ->
+                            selfViewEnabled = v
+                            userRepository.setCompanionSelfViewEnabled(companionId, v)
+                        }
+                    )
+                    if (selfViewEnabled) {
+                        OutlinedTextField(
+                            value = selfViewNote,
+                            onValueChange = { v ->
+                                val t = v.take(UserSelfProfile.NOTE_MAX)
+                                selfViewNote = t
+                                userRepository.setCompanionSelfNote(companionId, t)
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                            placeholder = { Text("写下这个角色看到的、了解的你，如职业、称呼、境界、喜好", fontSize = 13.sp) },
+                            minLines = 4,
+                            supportingText = { Text("${selfViewNote.length}/${UserSelfProfile.NOTE_MAX}") }
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
