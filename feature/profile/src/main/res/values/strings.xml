@@ -3,7 +3,7 @@
     <string name="profile_avatar">头像</string>
     <string name="profile_save">保存</string>
     <string name="profile_edit">编辑</string>
-    <string name="profile_avatar_hint">点击头像更换，点击名字编辑</string>
+    <string name="profile_avatar_hint">点头像换头像，点名字改名，点其余区域编辑我的信息</string>
     <string name="profile_banner">封面图</string>
     <string name="profile_banner_hint">点击上传封面图</string>
     <string name="memory_management">记忆管理</string>
