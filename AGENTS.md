@@ -58,7 +58,7 @@ Routes are defined in `MainRoute.kt` and registered in `MainScreen.kt`. Current 
 - `create`, `edit/{companionId}` (Long), `create_group`
 - `roleplay_companions`, `roleplay_settings/{companionId}`, `world_book/{companionId}` (Long)
 - `settings`, `general_settings`, `tts_settings`, `thread_settings`, `token_usage`, `live_log`, `theme`, `frame_rate`, `yandere_mode`, `data_backup`
-- `memory`, `self_profile`, `companion_self_profile/{companionId}` (Long)
+- `memory`, `my_info`
 
 Pass arguments via navigation path parameters, not global state.
 
