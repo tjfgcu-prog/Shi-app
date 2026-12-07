@@ -26,6 +26,10 @@ import com.lianyu.ai.feature.groupchat.mention.MentionMessageSnapshot
 import com.lianyu.ai.feature.groupchat.mention.MentionNormalizer
 import com.lianyu.ai.feature.groupchat.mention.MentionParser
 import com.lianyu.ai.common.AppSettingsStore
+import com.lianyu.ai.common.GroupMemberProfile
+import com.lianyu.ai.common.GroupMemberProfileStore
+import com.lianyu.ai.database.model.toGroupMemberProfile
+import com.lianyu.ai.database.model.withGroupProfile
 import com.lianyu.ai.database.repository.ApiConfigRepository
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.LocalModelProvider
@@ -82,6 +86,31 @@ class GroupChatViewModel(
 
     private val appSettingsStore = AppSettingsStore(application)
     private val apiConfigRepository = ApiConfigRepository(database.apiConfigDao())
+
+    // 群成员设定：建群时从单聊复制，之后和单聊互不影响；群聊提示词读这里，不读单聊角色的设定
+    private val memberProfileStore = GroupMemberProfileStore(application)
+
+    /** 这个群里每个成员的设定（角色 id → 设定），群详情页据此显示，修改后实时更新。 */
+    val memberProfiles: StateFlow<Map<Long, GroupMemberProfile>> = memberProfileStore.groupFlow(groupId)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /**
+     * 群聊里使用的成员：名字、头像、年龄跟着单聊角色，性格、说话风格、背景、系统提示词用这个群里存的那份。
+     * 没有就从单聊复制一份存下来（给功能上线前就已存在的群兜底）。
+     */
+    private suspend fun groupMembersOf(members: List<CompanionEntity>): List<CompanionEntity> =
+        members.map { c ->
+            c.withGroupProfile(memberProfileStore.getOrCopy(groupId, c.id, c.toGroupMemberProfile()))
+        }
+
+    /** 群详情页打开成员设定时取当前值（没有就先从单聊复制）。 */
+    suspend fun loadMemberProfile(companion: CompanionEntity): GroupMemberProfile =
+        memberProfileStore.getOrCopy(groupId, companion.id, companion.toGroupMemberProfile())
+
+    /** 群详情页保存成员设定：只改这个群，不影响单聊。 */
+    fun saveMemberProfile(companionId: Long, profile: GroupMemberProfile) {
+        viewModelScope.launch(Dispatchers.IO) { memberProfileStore.save(groupId, companionId, profile) }
+    }
 
     /**
      * 全局 AI 模式（AI 页「云端或本地」开关）：true=本地，false=云端。
@@ -248,7 +277,7 @@ class GroupChatViewModel(
                 val group = _groupData.value
                     ?: throw IllegalStateException("Group data is null")
                 val activeCompanionIds = group.getCompanionIdList()
-                val activeCompanions = _allCompanions.value.filter { activeCompanionIds.contains(it.id) }
+                val activeCompanions = groupMembersOf(_allCompanions.value.filter { activeCompanionIds.contains(it.id) })
 
                 val normalizedContent = MentionNormalizer.normalizeImplicitMentions(content, activeCompanions)
 
@@ -511,6 +540,8 @@ class GroupChatViewModel(
         val recentSnapshots = buildRecentContextSnapshots(historySnapshot)
         val mentionContextBlock = MentionParser.buildMentionContext(companion.name, recentSnapshots, currentUserName)
         val summaryContext = summaryProvider.getSummaryContext(SummaryScope.GROUP, groupId)
+        // 这个群里该成员对用户的想法（群聊独有）
+        val attitude = memberProfileStore.get(groupId, companion.id)?.attitudeToUser.orEmpty().trim()
 
         val baseSystemPrompt = buildString {
             appendLine("你叫${companion.name}。这是你的微信聊天记录，你在群里跟朋友们聊天。")
@@ -525,8 +556,11 @@ class GroupChatViewModel(
             appendLine("- 不要重复自己说过的话，也不要复述别人的话")
             appendLine("- 不知道说什么就发个表情包、或者简单回应一句")
             appendLine("- 禁止：思考过程、内心独白、分析、总结、AI式回复")
+            val customPrompt = companion.systemPrompt?.trim().orEmpty()
             val persona = companion.personality.trim()
-            if (persona.length >= 20) {
+            if (customPrompt.isNotBlank()) {
+                appendLine(customPrompt)
+            } else if (persona.length >= 20) {
                 appendLine(persona)
             } else {
                 appendLine("性格：$persona")
@@ -534,6 +568,7 @@ class GroupChatViewModel(
                 companion.speakingStyle?.let { appendLine("说话风格：${it}") }
                 companion.backstory?.let { appendLine("背景：${it}") }
             }
+            if (attitude.isNotBlank()) appendLine("你对${currentUserName}的想法：$attitude")
             appendLine()
             appendLine(groupContextBlock)
             if (mentionContextBlock.isNotBlank()) {
@@ -563,6 +598,8 @@ class GroupChatViewModel(
         val currentUserName = userRepository.userName.first()
         val userProfileText = userRepository.getEffectiveSelfProfile(null).toPromptText()
         val summaryContext = summaryProvider.getSummaryContext(SummaryScope.GROUP, groupId)
+        // 这个群里该成员对用户的想法（群聊独有）
+        val attitude = memberProfileStore.get(groupId, companion.id)?.attitudeToUser.orEmpty().trim()
 
         val systemPrompt = buildString {
             appendLine("你叫${companion.name}，正在一个微信群里和朋友们聊天。")
@@ -578,6 +615,7 @@ class GroupChatViewModel(
                 companion.speakingStyle?.trim()?.takeIf { it.isNotBlank() }?.let { appendLine("说话风格：${it.take(100)}") }
                 companion.backstory?.trim()?.takeIf { it.isNotBlank() }?.let { appendLine("背景：${it.take(200)}") }
             }
+            if (attitude.isNotBlank()) appendLine("你对${currentUserName}的想法：${attitude.take(GroupMemberProfile.ATTITUDE_MAX)}")
             appendLine()
             appendLine("规则：")
             appendLine("1. 只以${companion.name}的身份说话，每次只回1-2句短话。")
@@ -826,6 +864,8 @@ class GroupChatViewModel(
         val recentSnapshots = buildRecentContextSnapshots(historySnapshot)
         val mentionContextBlock = MentionParser.buildMentionContext(companion.name, recentSnapshots, currentUserName)
         val summaryContext = summaryProvider.getSummaryContext(SummaryScope.GROUP, groupId)
+        // 这个群里该成员对用户的想法（群聊独有）
+        val attitude = memberProfileStore.get(groupId, companion.id)?.attitudeToUser.orEmpty().trim()
 
         val sessionId = "session_${companion.id}_${System.currentTimeMillis()}"
         
@@ -862,8 +902,11 @@ class GroupChatViewModel(
             }
             appendLine()
             appendLine("=== 你的性格特征（必须严格遵守） ===")
+            val customPrompt = companion.systemPrompt?.trim().orEmpty()
             val persona = companion.personality.trim()
-            if (persona.length >= 20) {
+            if (customPrompt.isNotBlank()) {
+                appendLine(customPrompt)
+            } else if (persona.length >= 20) {
                 appendLine(persona)
             } else {
                 appendLine("核心性格：$persona")
@@ -871,6 +914,7 @@ class GroupChatViewModel(
                 companion.speakingStyle?.let { appendLine("说话风格：${it}") }
                 companion.backstory?.let { appendLine("背景故事：${it}") }
             }
+            if (attitude.isNotBlank()) appendLine("你对${currentUserName}的想法：$attitude")
             if (personalityTraits.isNotBlank()) {
                 appendLine()
                 appendLine("=== 你的说话特点 ===")
@@ -955,9 +999,11 @@ class GroupChatViewModel(
                 val history = groupMessageRepository.getMessagesForGroup(groupId, groupContextWindow()).first().reversed()
                 val lastUserMsg = history.lastOrNull { it.companionId == -1L }
                     ?: throw IllegalStateException("No user message found in history")
-                val companion = _allCompanions.value.find { it.id == targetCompanionId }
+                val groupMemberIds = _groupData.value?.getCompanionIdList().orEmpty()
+                val members = groupMembersOf(_allCompanions.value.filter { groupMemberIds.contains(it.id) })
+                val companion = members.find { it.id == targetCompanionId }
                     ?: throw IllegalStateException("Companion not found: $targetCompanionId")
-                val reply = generateAiReply(companion, _allCompanions.value, history)
+                val reply = generateAiReply(companion, members, history)
                 if (reply.isNotBlank()) {
                     sendSplitAiMessages(reply, groupId, targetCompanionId)
                     Log.d("GroupChatM", "[${companion.name}] 重新生成回复成功")
@@ -980,6 +1026,7 @@ class GroupChatViewModel(
                 chatGroupRepository.deleteGroup(group)
             memoryProvider.deleteGroupMemories(group.id)
                 summaryProvider.clear(SummaryScope.GROUP, group.id)
+                memberProfileStore.removeGroup(group.id)
             } catch (e: Exception) {
                 Log.e("GroupChatViewModel", "deleteGroup failed", e)
             }
