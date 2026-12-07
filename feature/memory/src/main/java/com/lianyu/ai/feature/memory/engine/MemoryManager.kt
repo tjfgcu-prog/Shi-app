@@ -914,7 +914,6 @@ private fun isLikelyQuestion(text: String): Boolean {
      */
     private fun isCoveredByProfile(fact: String, p: UserSelfProfile): Boolean {
         if (p.name.isNotBlank() && (fact.startsWith("我叫") || fact.startsWith("我的名字"))) return true
-        if (p.occupation.isNotBlank() && (fact.startsWith("我的职业") || fact.startsWith("我工作"))) return true
         if (p.gender.isNotBlank() && fact.startsWith("我是") &&
             listOf("女生", "男生", "女孩", "男孩", "女的", "男的", "女性", "男性", "女人", "男人").any { fact.contains(it) }
         ) return true
