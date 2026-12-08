@@ -24,7 +24,6 @@ import kotlinx.serialization.Serializable
  * @param companionExtras 各角色的"这个角色眼中的我"、摘要、角色扮演设置（null 同上）
  * @param groupSummaries 各群聊的摘要（null 同上）
  * @param groupMemberProfiles 各群聊里每个成员的设定（null 同上）
- * @param memories 各角色/群聊的长期记忆（null 同上）
  * @param worldBookJson 世界书全部条目的 JSON 文本（null 同上）
  */
 @Serializable
@@ -41,7 +40,6 @@ data class BackupData(
     val tokenUsages: List<TokenUsageSnapshot>,
     val selfProfile: UserSelfProfile? = null,
     val companionExtras: List<CompanionExtraSnapshot>? = null,
-    val memories: List<MemorySnapshot>? = null,
     val worldBookJson: String? = null,
     val groupSummaries: List<GroupSummarySnapshot>? = null,
     val groupMemberProfiles: List<GroupMemberProfileSnapshot>? = null
@@ -155,15 +153,4 @@ data class RoleplaySettingsSnapshot(
     val romanceRatio: Int = 5,
     val replyLength: Int = 1,
     val stateCard: String = ""
-)
-
-/**
- * 某个角色或群聊的记忆。[companionId] 与 [groupId] 二选一。
- * [itemsJson] 由记忆模块生成并解析（不含向量，导入时重新计算），这里只当文本存放。
- */
-@Serializable
-data class MemorySnapshot(
-    val companionId: Long? = null,
-    val groupId: Long? = null,
-    val itemsJson: String
 )
