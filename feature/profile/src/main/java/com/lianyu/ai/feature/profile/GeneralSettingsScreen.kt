@@ -27,7 +27,7 @@ import androidx.compose.material.icons.filled.BugReport
 
 
 
-import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Palette
 
 import androidx.compose.material.icons.filled.Psychology
@@ -77,7 +77,7 @@ import kotlinx.coroutines.launch
 /**
  * 总设置页 — 收纳全部次要设置项，按功能领域分组。
  *
- *   1. 记忆与管理  — 记忆管理、角色扮演设置（点进去选角色头像，设置该角色的角色扮演）
+ *   1. 摘要与角色扮演 — 摘要、角色扮演设置（点进去选角色头像，设置该角色的角色扮演）
  *   2. AI 与互动  — AI、语音、线程、病娇模式
  *   3. 实时日志    — 应用所有日志集中在这里
  *   4. 外观与数据  — 主题模式、聊天背景、帧率、思考设置、Token 统计、数据备份
@@ -86,8 +86,8 @@ import kotlinx.coroutines.launch
 fun GeneralSettingsScreen(
     onNavigateBack: () -> Unit,
 
-    // 记忆与管理
-    onMemoryClick: () -> Unit,
+    // 摘要与角色扮演
+    onSummaryClick: () -> Unit,
     // AI配置
     onSettingsClick: () -> Unit,
     // 外观
@@ -125,10 +125,10 @@ fun GeneralSettingsScreen(
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            // === 记忆与管理 ===
+            // === 摘要与角色扮演 ===
             SolidMenuGroup(
                 items = listOf(
-                    MenuItemData(Icons.Filled.Memory, stringResource(R.string.memory_management), stringResource(R.string.memory_management_desc), onMemoryClick),
+                    MenuItemData(Icons.Filled.History, stringResource(R.string.summary_entry), stringResource(R.string.summary_entry_desc), onSummaryClick),
                     MenuItemData(Icons.Filled.TheaterComedy, "角色扮演设置", "选择角色，设置剧情/恋爱比例、回复长度、状态卡和世界书", onRoleplaySettingsClick)
                 ),
                 isVisible = isVisible, delayMillis = 20
@@ -141,7 +141,7 @@ fun GeneralSettingsScreen(
                 items = listOf(
                     MenuItemData(Icons.Filled.Settings, stringResource(R.string.api_settings), stringResource(R.string.api_settings_desc), onSettingsClick),
                     MenuItemData(Icons.Filled.RecordVoiceOver, stringResource(R.string.tts_settings), stringResource(R.string.tts_settings_desc), onTtsSettingsClick),
-                    MenuItemData(Icons.Filled.Speed, "线程", "语音合成、记忆向量、大模型线程数", onThreadSettingsClick),
+                    MenuItemData(Icons.Filled.Speed, "线程", "语音合成、大模型线程数", onThreadSettingsClick),
                     MenuItemData(Icons.Filled.Science, stringResource(R.string.yandere_mode), stringResource(R.string.yandere_mode_desc), onYandereModeClick)
                 ),
                 isVisible = isVisible, delayMillis = 60
@@ -152,7 +152,7 @@ fun GeneralSettingsScreen(
             // === 实时日志 ===
             SolidMenuGroup(
                 items = listOf(
-                    MenuItemData(Icons.Filled.BugReport, "实时日志", "查看应用运行日志：崩溃、本地模型、语音、记忆、网络…", onLiveLogClick)
+                    MenuItemData(Icons.Filled.BugReport, "实时日志", "查看应用运行日志：崩溃、本地模型、语音、摘要、网络…", onLiveLogClick)
                 ),
                 isVisible = isVisible, delayMillis = 80
             )

@@ -69,7 +69,7 @@ import com.lianyu.ai.database.model.BannerTransform
  *   2. 个人资料卡：点头像换头像，点名字改名（这个名字就是角色看到的姓名），点其余白色区域进入「我的信息」
  *   3. 总设置入口
  *
- * 记忆管理、AI、主题模式、聊天背景等次要项
+ * 摘要、AI、主题模式、聊天背景等次要项
  * 全部收纳进"总设置"页（见 GeneralSettingsScreen），本页不再直接承载。
  */
 @Composable
@@ -254,7 +254,7 @@ fun ProfileScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // === 卡片 3：总设置入口 — 记忆、API、主题/背景等次要项均已收纳进此页 ===
+        // === 卡片 3：总设置入口 — 摘要、API、主题/背景等次要项均已收纳进此页 ===
         SolidMenuGroup(
             items = listOf(
                 MenuItemData(Icons.Filled.Settings, stringResource(R.string.general_settings), stringResource(R.string.general_settings_desc), onGeneralSettingsClick)
