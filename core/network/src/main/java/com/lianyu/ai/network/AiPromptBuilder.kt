@@ -237,7 +237,7 @@ object AiPromptBuilder {
 
     
 
-        internal fun buildSystemPrompt(companion: CompanionModel, memoryContext: String = "", lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, summaryContext: String = "", userProfileText: String = ""): String {
+        internal fun buildSystemPrompt(companion: CompanionModel, lastUserMessage: String = "", availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, summaryContext: String = "", userProfileText: String = ""): String {
         val persona = extractPersona(companion)
 
         // 角色扮演模式：身份行和回复规则由 RoleplayProvider 提供，不再用"恋爱陪伴"那一套
@@ -265,9 +265,6 @@ object AiPromptBuilder {
         }
 
                 
-        val memorySection = if (memoryContext.isNotBlank()) {
-            "\n\n关于用户的记忆：\n$memoryContext\n"
-        } else ""
         val summarySection = if (summaryContext.isNotBlank()) {
             "\n\n$summaryContext\n"
         } else ""        
@@ -276,9 +273,9 @@ object AiPromptBuilder {
 
                 if (roleplay != null) {
             val worldSection = if (roleplay.contextText.isNotBlank()) "\n\n${roleplay.contextText}\n" else ""
-            return basePrompt + userProfileSection + memorySection + summarySection + worldSection + timeSection + "\n" + roleplay.rulesText
+            return basePrompt + userProfileSection + summarySection + worldSection + timeSection + "\n" + roleplay.rulesText
         }
-        return basePrompt + userProfileSection + memorySection + summarySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled, limited = false)
+        return basePrompt + userProfileSection + summarySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled, limited = false)
     }
 
     internal fun extractPersona(companion: CompanionModel): String {
@@ -386,14 +383,10 @@ ${innerThoughtExamples}${RolePromptProvider.getExamples()}
 
     internal fun buildProactiveSystemPrompt(
         companion: CompanionModel,
-        memoryContext: String = "",
         settings: ProactiveMessageSettings? = null,
         userProfileText: String = ""
     ): String {
         val persona = extractPersona(companion)
-        val memorySection = if (memoryContext.isNotBlank()) {
-            "\n\n=== 关于用户的记忆 ===\n$memoryContext\n"
-        } else ""        
         val userProfileSection = if (userProfileText.isNotBlank()) "\n\n$userProfileText\n" else ""
 
         // 根据自定义设置注入话题策略
@@ -412,7 +405,6 @@ ${innerThoughtExamples}${RolePromptProvider.getExamples()}
             appendLine()
             appendLine(persona)
             append(userProfileSection)
-            append(memorySection)
             append(topicRule)
             append(followUpHint)
             appendLine()

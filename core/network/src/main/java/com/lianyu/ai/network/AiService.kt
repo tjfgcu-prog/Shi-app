@@ -58,7 +58,6 @@ class AiService(context: Context) : AiServiceProvider {
     private val apiConfigRepository: ApiConfigRepository
     private val companionRepository: CompanionRepository
     
-    private val memoryProvider: com.lianyu.ai.domain.MemoryProvider
     private val tokenUsageRepository: TokenUsageRepository
     private val userRepository: UserRepository
     private val appSettingsStore = AppSettingsStore(appContext)
@@ -69,9 +68,6 @@ class AiService(context: Context) : AiServiceProvider {
         val database = AppDatabase.getDatabase(appContext)
         apiConfigRepository = ApiConfigRepository(database.apiConfigDao())
         companionRepository = ServiceRegistry.getOrThrow(CompanionRepository::class.java)
-        
-        memoryProvider = com.lianyu.ai.domain.ServiceRegistry.getOrThrow(com.lianyu.ai.domain.MemoryProvider::class.java)
-        memoryProvider.initialize()
         tokenUsageRepository = TokenUsageRepository(appContext)
         userRepository = ServiceRegistry.getOrThrow(UserRepository::class.java)
     }
@@ -364,7 +360,6 @@ class AiService(context: Context) : AiServiceProvider {
                 val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
                 val contextLimit = appSettingsStore.getContextLimit()
                 val innerThoughtEnabled = companion?.id?.let { appSettingsStore.getInnerThoughtEnabled(it) } ?: false
-                val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit)
                 val summaryContext = summaryContextOf(companion.id)
                 val stickerManager = StickerManager.getInstance(appContext)
                 val availableStickers = stickerManager.getAllStickers().mapNotNull { sticker ->
@@ -373,7 +368,7 @@ class AiService(context: Context) : AiServiceProvider {
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, summaryContext = summaryContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, summaryContext = summaryContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
                 val messages = buildMessages(sortedHistory, systemPrompt, lastUserMessage, contextLimit)
 
@@ -431,10 +426,8 @@ class AiService(context: Context) : AiServiceProvider {
 
             val sortedMessages = recentMessages.sortedBy { it.timestamp }
             val lastUserMessage = sortedMessages.lastOrNull { it.isFromUser }?.content ?: ""
-            val contextLimit = appSettingsStore.getContextLimit()
-            val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit)
 
-            val baseSystemPrompt = buildProactiveSystemPrompt(companion, memoryContext, settings, userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+            val baseSystemPrompt = buildProactiveSystemPrompt(companion, settings, userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
             val systemPrompt = if (extraSystemPrompt.isNullOrBlank()) baseSystemPrompt else "$baseSystemPrompt\n\n$extraSystemPrompt"
             val contextMessages = AiPromptBuilder.buildProactiveContext(sortedMessages, companion)
 
@@ -973,7 +966,7 @@ class AiService(context: Context) : AiServiceProvider {
 
     // [P2-1] buildProactiveSystemPrompt 副本签名与 AiPromptBuilder 不同（含 settings: ProactiveMessageSettings?），
     // 保留此副本避免行为漂移，仅内部调用委托到 AiContextTools/AiPromptBuilder。
-        private fun buildProactiveSystemPrompt(companion: CompanionModel, memoryContext: String = "", settings: ProactiveMessageSettings? = null, userProfileText: String = ""): String {
+        private fun buildProactiveSystemPrompt(companion: CompanionModel, settings: ProactiveMessageSettings? = null, userProfileText: String = ""): String {
         // 根据自定义设置注入话题策略（AiPromptBuilder 版无此逻辑，此处保留差异）
         val topicRule = when {
             settings == null -> ""
@@ -984,8 +977,8 @@ class AiService(context: Context) : AiServiceProvider {
             "\n注意：本次不要追加追问句，说完核心内容即可。\n"
         } else ""
         // 委托 AiPromptBuilder 构建主体，再插入 topicRule/followUpHint
-                val base = AiPromptBuilder.buildProactiveSystemPrompt(companion, memoryContext, userProfileText = userProfileText)
-        // AiPromptBuilder 版已含 persona+memory+timeContext+personaRules，此处需在 memory 后插入策略
+                val base = AiPromptBuilder.buildProactiveSystemPrompt(companion, userProfileText = userProfileText)
+        // AiPromptBuilder 版已含 persona+用户信息+timeContext+personaRules，此处需在用户信息后插入策略
         // 简化：若 topicRule/followUpHint 非空，追加到末尾（语义等价，不影响主流程）
         return if (topicRule.isNotBlank() || followUpHint.isNotBlank()) {
             base + "\n" + topicRule + followUpHint
@@ -1494,9 +1487,7 @@ class AiService(context: Context) : AiServiceProvider {
 
                 val sortedHistory = history.sortedBy { it.timestamp }
                 val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
-                val contextLimit = appSettingsStore.getContextLimit()
                 val innerThoughtEnabled = appSettingsStore.getInnerThoughtEnabled(companion.id)
-                val memoryContext = memoryProvider.getMemoryContext(companion.id, null, lastUserMessage, contextLimit)
                 val summaryContext = summaryContextOf(companion.id)
                 val stickerManager = StickerManager.getInstance(appContext)
                 val availableStickers = stickerManager.getAllStickers().mapNotNull { sticker ->
@@ -1505,7 +1496,7 @@ class AiService(context: Context) : AiServiceProvider {
                     } ?: sticker.name.removePrefix("sticker_").removeSuffix(".png").takeIf { it.isNotBlank() && it.length <= 20 }
                     if (displayName.isNullOrBlank() || displayName.length > 20) null else displayName
                 }.distinct()
-                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, memoryContext, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, summaryContext = summaryContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
+                val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, summaryContext = summaryContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
 
                 SecureLog.api("VISION", "provider=${config.provider}, model=${config.model}, image=$imagePath")
