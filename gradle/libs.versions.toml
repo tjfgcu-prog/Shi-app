@@ -26,8 +26,6 @@ datastore = "1.1.1"
 workRuntimeKtx = "2.9.0"
 animation = "1.7.5"
 
-onnxruntimeAndroid = "1.19.2"
-
 
 securityCrypto = "1.1.0-alpha06"
 
@@ -74,8 +72,6 @@ kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 androidx-animation = { group = "androidx.compose.animation", name = "animation", version.ref = "animation" }
 androidx-animation-core = { group = "androidx.compose.animation", name = "animation-core", version.ref = "animation" }
 androidx-animation-graphics = { group = "androidx.compose.animation", name = "animation-graphics", version.ref = "animation" }
-
-onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntimeAndroid" }
 
 
 
