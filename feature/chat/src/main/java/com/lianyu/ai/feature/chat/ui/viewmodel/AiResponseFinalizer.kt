@@ -9,7 +9,6 @@ import com.lianyu.ai.common.text.MessageSegmenter
 
 import com.lianyu.ai.database.model.ChatMessage
 import com.lianyu.ai.database.repository.ChatRepository
-import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.SummaryProvider
 import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.domain.AiServiceProvider
@@ -41,13 +40,13 @@ private const val BREEZE_VOICE_CHUNK_MAX_CHARS = 80
  * 3. L1+L2 关键词/向量安全检查 → 贝叶斯模型输出校验（fail-closed）
  * 4. 分段发送（模拟真人连续发消息；人物设置里开了"消息合并"、或正在用 Breeze 语音时不拆，整条回复一个气泡）
  * 5. 微信广播
- * 6. 记忆提取
+ * 6. 摘要记录（每轮记一轮，累积 5 轮后自动生成）
  * 7. 连续追问（概率触发）
  * 8. 流式分段朗读（READ_ALOUD 模式）
  *
  * @param companionId 当前伴侣 ID
  * @param chatRepository 消息持久化
- * @param memoryRepository 记忆提取
+ * @param summaryProvider 摘要记录
  * @param stickerManager 表情包管理
  * @param chatDetailSettingsStore 聊天设置（表情包概率、追问开关等）
  * @param appSettingsStore 应用设置（reasoning 展示开关）
@@ -65,7 +64,6 @@ private const val BREEZE_VOICE_CHUNK_MAX_CHARS = 80
 class AiResponseFinalizer(
     private val companionId: Long,
     private val chatRepository: ChatRepository,
-    private val memoryProvider: MemoryProvider,
     private val summaryProvider: SummaryProvider,
     private val stickerManager: StickerManager,
     private val chatDetailSettingsStore: ChatDetailSettingsStore,
@@ -86,7 +84,7 @@ class AiResponseFinalizer(
     suspend fun finalizeResponse(
         aiContent: String,
         reasoning: String?,
-        userContentForMemory: String? = null,
+        userContentForSummary: String? = null,
         logMessage: String = "AI response received",
         stickersEnabled: Boolean = true
     ): Long {
@@ -178,29 +176,15 @@ class AiResponseFinalizer(
         
 
         // 摘要：每轮都记录（常开，不可关）；累积 5 轮后自动生成，云端后台并行、本地排队
-        if (userContentForMemory != null && aiContent.isNotBlank()) {
+        if (userContentForSummary != null && aiContent.isNotBlank()) {
             runCatching {
                 val companionName = companionInfoProvider?.invoke()?.name ?: "角色"
                 summaryProvider.recordTurn(
                     SummaryScope.COMPANION, companionId, companionName,
-                    userContentForMemory, listOf(companionName to aiContent)
+                    userContentForSummary, listOf(companionName to aiContent)
                 )
             }.onFailure {
                 SecureLog.e("ChatViewModel", "Summary record failed: ${it.message}")
-            }
-        }
-
-        // Save memory
-        if (userContentForMemory != null && aiContent.isNotBlank()) {
-            runCatching {
-                withTimeoutOrNull(TimeoutBudgets.CHAT_VM_MEMORY_EXTRACT_MS) {
-                    // 角色扮演模式下对话是剧情，不是现实信息：不做"我叫/我喜欢"这类规则提取，避免把剧情里的话当成真人资料
-                    if (!settings.roleplayMode) {
-                        memoryProvider.extractAndSaveFromConversation(userContentForMemory, aiContent, companionId, groupId = null)
-                    }
-                }
-            }.onFailure {
-                SecureLog.e("ChatViewModel", "Memory save failed: ${it.message}")
             }
         }
 

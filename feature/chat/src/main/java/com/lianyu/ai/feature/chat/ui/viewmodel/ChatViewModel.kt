@@ -21,7 +21,6 @@ import com.lianyu.ai.database.model.MessageType
 import com.lianyu.ai.database.repository.ApiConfigRepository
 import com.lianyu.ai.database.repository.ChatRepository
 import com.lianyu.ai.database.repository.CompanionRepository
-import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.feature.chat.data.ChatContextResolver
 import com.lianyu.ai.feature.chat.R
@@ -110,7 +109,6 @@ class ChatViewModel(
     private val chatRepository = ChatRepository(database.chatMessageDao())
     private val companionRepository = CompanionRepository(database.companionDao())
     private val apiConfigRepository = ApiConfigRepository(database.apiConfigDao())
-    private val memoryProvider = ServiceRegistry.getOrThrow(MemoryProvider::class.java)
     private val summaryProvider = ServiceRegistry.getOrThrow(SummaryProvider::class.java)
     private val userRepository = ServiceRegistry.get(UserRepository::class.java)
     private val stickerManager = StickerManager.getInstance(application)
@@ -755,7 +753,7 @@ class ChatViewModel(
         turnState.sendMessageJob = chatBackgroundScope.startAiResponse(
             history = fetchedHistory,
             stickerProbability = chatSettings.stickerProbability,
-            userContentForMemory = content,  // 批量合并后的完整内容用于记忆提取
+            userContentForSummary = content,  // 批量合并后的完整内容用于记录摘要
             batchMessageCount = batch.size   // 告诉AI这是批量消息（用于prompt优化）
         )
         ChatDebugLog.log("[ChatVM] doSendMessage: AI job started, isActive=${turnState.sendMessageJob?.isActive}, joining...")
@@ -775,14 +773,14 @@ class ChatViewModel(
      * 公共 AI 响应流程：调用 AI → finalizeResponse → 错误处理
      * @param history 聊天历史
      * @param stickerProbability 表情包概率
-     * @param userContentForMemory 用于记忆提取的用户内容
+     * @param userContentForSummary 用于记录摘要的用户内容
      * @param imagePath 图片路径（视觉模型），null 则用普通文本模型
      * @param batchMessageCount 批量消息数量（>1表示多条消息合并处理）
      */
     private fun CoroutineScope.startAiResponse(
         history: List<ChatMessage>,
         stickerProbability: Int,
-        userContentForMemory: String,
+        userContentForSummary: String,
         imagePath: String? = null,
         batchMessageCount: Int = 1
     ) = launch {
@@ -837,7 +835,7 @@ class ChatViewModel(
             responseFinalizer.finalizeResponse(
                 aiContent = aiContent,
                 reasoning = aiResponse.reasoningContent,
-                userContentForMemory = userContentForMemory,
+                userContentForSummary = userContentForSummary,
                 logMessage = if (batchMessageCount > 1) "AI batch response received (${batchMessageCount} msgs)"
                            else if (imagePath != null) "AI image response received"
                            else "AI response received",
@@ -879,7 +877,6 @@ class ChatViewModel(
     private val responseFinalizer = AiResponseFinalizer(
         companionId = companionId,
         chatRepository = chatRepository,
-        memoryProvider = memoryProvider,
         summaryProvider = summaryProvider,
         stickerManager = stickerManager,
         chatDetailSettingsStore = chatDetailSettingsStore,
@@ -973,7 +970,7 @@ class ChatViewModel(
                 responseFinalizer.finalizeResponse(
                     aiContent = aiResponse.content,
                     reasoning = aiResponse.reasoningContent,
-                    userContentForMemory = null,
+                    userContentForSummary = null,
                     logMessage = "重新生成回复: 删除id=${targetMessage.id}",
                     stickersEnabled = !localMode  // 本地模式不发表情包
                 )
@@ -1185,7 +1182,7 @@ class ChatViewModel(
                         responseFinalizer.finalizeResponse(
                             aiContent = aiContent,
                             reasoning = aiResponse.reasoningContent,
-                            userContentForMemory = "[图片]",
+                            userContentForSummary = "[图片]",
                             logMessage = "AI image response received"
                         )
                         ChatDebugLog.log("[VISION] finalizeResponse returned")
