@@ -18,7 +18,6 @@ import com.lianyu.ai.domain.CompanionProvider
 import com.lianyu.ai.domain.AiServiceProvider
 
 import com.lianyu.ai.domain.LocalModelProvider
-import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.UserProfileProvider
 import com.lianyu.ai.feature.chat.voice.VoiceSynthState
@@ -156,17 +155,6 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
         applyFixedLocale()
     }
 
-    // App 切到后台（UI 不可见）时同步落盘一次待写入的记忆，防止系统随后杀掉进程
-    // 导致 schedulePersist() 里排队的异步写入还没执行就丢失（"核心记忆"消失的根因）。
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            runCatching {
-                com.lianyu.ai.feature.memory.engine.MemoryManager.getInstance(this).flushAllPending()
-            }
-        }
-    }
-
     companion object {
         lateinit var instance: LianYuApplication
             private set
@@ -250,12 +238,7 @@ class LianYuApplication : Application(), ImageLoaderFactory, androidx.work.Confi
             ServiceRegistry.registerSingleton(CompanionProvider::class.java) {
                 com.lianyu.ai.feature.companion.CompanionProviderImpl(app)
             }
-            // MemoryProvider：跨会话记忆上下文与提取（feature:memory 实现，core:network/feature:groupchat 消费）
-            // 必须在 AiService 之前注册，因为 AiService.init 会通过 ServiceRegistry 获取 MemoryProvider
-            ServiceRegistry.registerSingleton(MemoryProvider::class.java) {
-                com.lianyu.ai.feature.memory.engine.MemoryManager.getInstance(app)
-            }
-            // SummaryProvider：单聊/群聊的滚动摘要（feature:summary 实现，聊天、群聊、记忆页、备份、core:network 消费）
+            // SummaryProvider：单聊/群聊的滚动摘要（feature:summary 实现，聊天、群聊、摘要页、备份、core:network 消费）
             ServiceRegistry.registerSingleton(com.lianyu.ai.domain.SummaryProvider::class.java) {
                 com.lianyu.ai.feature.summary.SummaryManager(app)
             }

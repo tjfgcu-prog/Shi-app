@@ -53,7 +53,6 @@ import com.lianyu.ai.feature.companion.ui.screen.CreateCompanionScreen
 import com.lianyu.ai.feature.groupchat.ui.CreateGroupScreen
 import com.lianyu.ai.feature.groupchat.ui.GroupChatScreen
 import com.lianyu.ai.feature.groupchat.ui.GroupDetailScreen
-import com.lianyu.ai.feature.memory.MemoryScreen
 import com.lianyu.ai.feature.profile.*
 import com.lianyu.ai.feature.settings.ui.screen.*
 
@@ -84,7 +83,7 @@ private const val NAV_SLIDE_DIVISOR = 12
  * 路由: Home, Contacts, Profile, Chat(id), ChatDetail(id),
  *       GroupChat(id), GroupDetail(id), CreateGroup, CreateCompanion, EditCompanion(id),
  *       Settings, TtsSettings, ThreadSettings, TokenUsage, Theme, FrameRate, YandereMode,
- *       GeneralSettings, Memory, MyInfo, DataBackup,
+ *       GeneralSettings, Summary, MyInfo, DataBackup,
  *       RoleplayCompanions, RoleplaySettings(id), LiveLog
  *   差分方程: S[k+1] = f(S[k], E[k])
  *   验证: 所有状态出度 ≥ 1 (popBackStack 保证)
@@ -311,7 +310,7 @@ fun MainScreen(mainActivity: Activity) {
                 composable(MainRoute.ThreadSettings.route) { ThreadSettingsScreen(onNavigateBack = { navController.popBackStack() }) }
                 composable(MainRoute.TokenUsage.route) { TokenUsageScreen(onNavigateBack = { navController.popBackStack() }) }
                 composable(MainRoute.LiveLog.route) { com.lianyu.ai.feature.settings.ui.screen.LiveLogScreen(onNavigateBack = { navController.popBackStack() }) }
-                composable(MainRoute.Memory.route) { MemoryScreen(onNavigateBack = { navController.popBackStack() }) }
+                composable(MainRoute.Summary.route) { SummaryScreen(onNavigateBack = { navController.popBackStack() }) }
                 composable(MainRoute.Theme.route) { ThemeScreen(onNavigateBack = { navController.popBackStack() }, activity = mainActivity) }
                 composable(MainRoute.FrameRate.route) { FrameRateScreen(onNavigateBack = { navController.popBackStack() }, activity = mainActivity) }
                 composable(MainRoute.YandereMode.route) {
@@ -326,8 +325,8 @@ fun MainScreen(mainActivity: Activity) {
                     GeneralSettingsScreen(
                         onNavigateBack = { navController.popBackStack() },
 
-                        // 记忆与管理
-                        onMemoryClick = { navController.navigate(MainRoute.Memory.route) },
+                        // 摘要与角色扮演
+                        onSummaryClick = { navController.navigate(MainRoute.Summary.route) },
                         // AI与外观
                         onSettingsClick = { navController.navigate(MainRoute.Settings.route) },
                         onThemeClick = { navController.navigate(MainRoute.Theme.route) },

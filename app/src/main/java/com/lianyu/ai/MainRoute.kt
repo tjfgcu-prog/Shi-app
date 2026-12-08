@@ -43,7 +43,7 @@ sealed class MainRoute(val route: String) {
     object GeneralSettings : MainRoute("general_settings")
 
     // === 个人中心 ===
-    object Memory : MainRoute("memory")
+    object Summary : MainRoute("summary")
     object MyInfo : MainRoute("my_info")
     
     
