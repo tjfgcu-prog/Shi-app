@@ -4,7 +4,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## Project Overview
 
-LianYu (恋语) is an Android AI companion app built with Kotlin and Jetpack Compose. It uses a **feature-based modular architecture** with 16 Gradle modules: 1 `:app` entry, 10 `feature:*` modules, and 5 `core:*` modules.
+LianYu (恋语) is an Android AI companion app built with Kotlin and Jetpack Compose. It uses a **feature-based modular architecture** with 15 Gradle modules: 1 `:app` entry, 9 `feature:*` modules, and 5 `core:*` modules.
 
 ## Build Commands
 
@@ -30,7 +30,7 @@ Gradle wrapper uses a Tencent mirror (`mirrors.cloud.tencent.com/gradle/gradle-9
 
 ```
 :app
-  └─→ feature:* (backup, chat, companion, groupchat, localmodel, memory, notification, profile, settings, summary)
+  └─→ feature:* (backup, chat, companion, groupchat, localmodel, notification, profile, settings, summary)
         └─→ core:* (common, database, domain, network, ui-common)
 ```
 
@@ -58,7 +58,7 @@ Routes are defined in `MainRoute.kt` and registered in `MainScreen.kt`. Current 
 - `create`, `edit/{companionId}` (Long), `create_group`
 - `roleplay_companions`, `roleplay_settings/{companionId}`, `world_book/{companionId}` (Long)
 - `settings`, `general_settings`, `tts_settings`, `thread_settings`, `token_usage`, `live_log`, `theme`, `frame_rate`, `yandere_mode`, `data_backup`
-- `memory`, `my_info`
+- `summary`, `my_info`
 
 Pass arguments via navigation path parameters, not global state.
 
@@ -68,13 +68,12 @@ Pass arguments via navigation path parameters, not global state.
 
 - Room database, **current version 21**.
 - Entities: `CompanionEntity`, `ChatMessage`, `ChatGroup`, `GroupMessage`, `ApiConfig`, `TokenUsage`.
-- Long-term memory is not in Room: `feature:memory` (`MemoryStore`) keeps it as files.
 - Group member settings (personality, speaking style, background, system prompt, attitude toward the user) are stored per group per member in a DataStore JSON (`GroupMemberProfileStore` in `core:common`): copied from the single-chat companion when the group is created, independent afterwards, edited in the group detail page, included in backups. Name, avatar and age still follow the single-chat companion.
 - Summaries live in `feature:summary` (`SummaryManager` implements `SummaryProvider`, one JSON file per companion / per group under `filesDir/summary`). Always on: every 5 rounds the old summary plus the new rounds are rolled into a new summary. Cloud mode summarizes in the background (max 1000 chars); local mode queues it behind the GGUF model (max 400 chars) and the next message waits for it (`localSummaryBusy` / `awaitLocalSummaryIdle`). A failed or timed-out summary keeps the old one and cools down for 5 minutes.
 
 ### Cross-Feature Communication (`core:domain`)
 
-- Shared interfaces (`AiServiceProvider`, `CompanionProvider`, `LocalModelProvider`, `MemoryProvider`, `RoleplayProvider`, `SummaryProvider`, `UserProfileProvider`) — consumed by feature modules.
+- Shared interfaces (`AiServiceProvider`, `CompanionProvider`, `LocalModelProvider`, `RoleplayProvider`, `SummaryProvider`, `UserProfileProvider`) — consumed by feature modules.
 - `ServiceRegistry` (in `core:domain`) is populated by `LianYuApplication.registerServiceProviders`, eliminating feature→feature dependencies.
 
 ### Network (`core:network`)
