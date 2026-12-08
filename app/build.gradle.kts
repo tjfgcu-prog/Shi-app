@@ -77,7 +77,7 @@ android {
 
 // ── 让 sherpa-onnx 自带的 libonnxruntime.so 与官方 onnxruntime-android 共存 ──
 // 原因：core:network / feature:chat 里的 sherpa-onnx aar 自带一份 libonnxruntime.so，
-// 跟 feature:memory 直接依赖的官方 onnxruntime-android 里的 libonnxruntime.so 路径完全相同
+// 跟官方 onnxruntime-android 里的 libonnxruntime.so 路径完全相同
 // （lib/<abi>/libonnxruntime.so），打包时 mergeDebugNativeLibs 会因为两个不同文件同名而报错。
 //
 // 做法：不再"二选一剥离"，而是用 patchelf 把 sherpa 相关的三个 so
@@ -85,9 +85,11 @@ android {
 // 对 libonnxruntime.so 的动态链接引用，改写指向一个改名后的新文件 libonnxruntime_sherpa.so，
 // 同时把 sherpa 自带的那份 so 本身也改名 + 改内部 SONAME。
 // 这样 APK 里两份 onnxruntime 动态库完全独立共存：
-//   libonnxruntime.so         → 官方版本，给 feature:memory 的 Java API 用
+//   libonnxruntime.so         → 官方版本（原来给记忆模块用，该模块已删除，现在没有模块依赖它）
 //   libonnxruntime_sherpa.so  → sherpa 自带、与其 JNI 完全匹配的版本，只给 sherpa 自己用
 // 两边各用各的版本，不存在互相兼容风险。
+// 注意：记忆模块（及它依赖的官方 onnxruntime-android）已删除，上面的冲突已不存在；
+// 这套改名处理保留不动（无害），之后想简化可以单独删，需要完整构建一次验证。
 val sherpaOnnxRawAar = file("../core/network/libs/sherpa-onnx-1.13.3.aar")
 
 val extractSherpaOnnxAar = tasks.register<Copy>("extractSherpaOnnxAar") {
@@ -146,7 +148,6 @@ dependencies {
     implementation(project(":feature:companion"))
     implementation(project(":feature:chat"))
     implementation(project(":feature:groupchat"))
-    implementation(project(":feature:memory"))
     implementation(project(":feature:summary"))
     implementation(project(":feature:notification"))
     implementation(project(":feature:profile"))

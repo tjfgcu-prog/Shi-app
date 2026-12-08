@@ -114,10 +114,9 @@
 
 # Third-party SDKs that use reflection/native loading.
 
-# JNI 会按名字回调 Java 方法/读取字段：这三个库混淆后会直接崩溃
+# JNI 会按名字回调 Java 方法/读取字段：这两个库混淆后会直接崩溃
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keep class org.nehuatl.llamacpp.** { *; }
--keep class ai.onnxruntime.** { *; }
 -dontwarn org.slf4j.**
 -dontwarn ch.qos.logback.**
 -dontwarn okhttp3.**
