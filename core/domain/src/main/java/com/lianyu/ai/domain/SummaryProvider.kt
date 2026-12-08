@@ -19,10 +19,10 @@ interface SummaryProvider {
     /** 注入提示词用的摘要块（带「【摘要】」标题）；还没有摘要时返回空串。 */
     suspend fun getSummaryContext(scope: SummaryScope, id: Long): String
 
-    /** 摘要原文，没有则返回空串（记忆页、备份导出用）。 */
+    /** 摘要原文，没有则返回空串（摘要页、备份导出用）。 */
     suspend fun getSummary(scope: SummaryScope, id: Long): String
 
-    /** 手动写入摘要原文（记忆页修改、备份导入用），保留还没摘要的待处理轮次。 */
+    /** 手动写入摘要原文（摘要页修改、备份导入用），保留还没摘要的待处理轮次。 */
     suspend fun setSummary(scope: SummaryScope, id: Long, summary: String)
 
     /** 清空某个角色/群的摘要和待摘要轮次（清空聊天记录、删除角色/群、备份导入时调用）。 */
