@@ -12,7 +12,6 @@ import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.common.ImageUtils
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.ServiceRegistry
-import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.SummaryProvider
 import com.lianyu.ai.domain.SummaryScope
 import androidx.core.content.edit
@@ -108,7 +107,6 @@ class CreateCompanionViewModel(application: Application) : AndroidViewModel(appl
                     .edit { putBoolean("deleted_by_user", true) }
             }
             repository.deleteCompanion(companion)
-            ServiceRegistry.get(MemoryProvider::class.java)?.deleteCompanionMemories(companion.id)
             ServiceRegistry.get(SummaryProvider::class.java)?.clear(SummaryScope.COMPANION, companion.id)
             // 它在各个群里的群内设定也一并清掉
             GroupMemberProfileStore(getApplication()).removeCompanion(companion.id)
@@ -170,7 +168,7 @@ class CreateCompanionViewModel(application: Application) : AndroidViewModel(appl
 2. 必须包含以下完整板块，每个板块都要有具体内容：
    - 性格特点（5-8条，立体有层次，有优点也有小缺点）
    - 说话风格（语气、用词习惯、口头禅、特殊表达方式，要符合${roleLabel}的性别特征）
-   - 背景故事（成长经历、家庭环境、重要转折点，要有记忆点）
+   - 背景故事（成长经历、家庭环境、重要转折点，要有看点）
    - 行为习惯（日常爱好、小动作、饮食偏好、作息等细节）
    - 情感模式（对待感情的态度、表达方式、敏感点）
    - 互动特点（如何回应他人、生气时的表现、开心时的表现）
