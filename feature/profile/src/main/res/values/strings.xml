@@ -6,8 +6,8 @@
     <string name="profile_avatar_hint">点头像换头像，点名字改名，点其余区域编辑我的信息</string>
     <string name="profile_banner">封面图</string>
     <string name="profile_banner_hint">点击上传封面图</string>
-    <string name="memory_management">记忆管理</string>
-    <string name="memory_management_desc">查看虚拟恋人记住的关于你的事</string>
+    <string name="summary_entry">摘要</string>
+    <string name="summary_entry_desc">查看和修改角色的对话摘要</string>
     <string name="api_settings">AI</string>
     <string name="api_settings_desc">云端本地设置</string>
     <string name="theme_mode">主题模式</string>
@@ -22,7 +22,7 @@
     <string name="yandere_mode">病娇模式</string>
     <string name="yandere_mode_desc">让 AI 以病娇口吻关注你的设备使用情况</string>
 
-    <!-- 记忆与管理 -->
+    <!-- 摘要与角色扮演 -->
 
     <!-- AI与对话 -->
     <string name="thinking_settings">思考设置</string>
