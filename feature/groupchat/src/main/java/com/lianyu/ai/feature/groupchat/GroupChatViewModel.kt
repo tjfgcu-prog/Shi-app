@@ -35,7 +35,6 @@ import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.SummaryProvider
 import com.lianyu.ai.domain.SummaryScope
-import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.database.repository.UserRepository
 import kotlinx.coroutines.CancellationException
@@ -131,11 +130,6 @@ class GroupChatViewModel(
         } else {
             if (apiConfigRepository.getActiveEnabledConfig() == null) "请先配置并启用可用的API" else null
         }
-    }
-
-    // 记忆提供者：跨会话记忆上下文与提取（通过 ServiceRegistry 解耦）
-    private val memoryProvider: MemoryProvider by lazy {
-        ServiceRegistry.getOrThrow(MemoryProvider::class.java).also { it.initialize() }
     }
 
     // 摘要提供者：每个群一份摘要（feature:summary 实现）
@@ -490,17 +484,6 @@ class GroupChatViewModel(
         repliedIds[companion.id] = true
         val safeContent = enhancedContent
         sendSplitAiMessages(safeContent, groupId, companion.id)
-
-        // AI 回复成功后提取记忆（跨会话共享）
-        val lastUserMsg = baseHistorySnapshot.lastOrNull { it.companionId == -1L }?.content ?: ""
-        if (lastUserMsg.isNotBlank() && safeContent.isNotBlank()) {
-            memoryProvider.extractAndSaveFromConversation(
-                userInput = lastUserMsg,
-                aiResponse = safeContent,
-                companionId = companion.id,
-                groupId = groupId
-            )
-        }
 
         Log.d("GroupChatM", "[${companion.name}] 第${round}轮回复完成 (${aiContent.length}字)")
     }
@@ -1024,7 +1007,6 @@ class GroupChatViewModel(
                 val group = _groupData.value
                     ?: throw IllegalStateException("Group data is null")
                 chatGroupRepository.deleteGroup(group)
-            memoryProvider.deleteGroupMemories(group.id)
                 summaryProvider.clear(SummaryScope.GROUP, group.id)
                 memberProfileStore.removeGroup(group.id)
             } catch (e: Exception) {
