@@ -35,7 +35,7 @@ import com.lianyu.ai.uicommon.component.SettingsTopBar
 import com.lianyu.ai.uicommon.theme.PetalPrimary
 
 /**
- * 线程页：语音合成、记忆向量、本地大模型的线程数设置。
+ * 线程页：语音合成、本地大模型的线程数设置。
  */
 @Composable
 fun ThreadSettingsScreen(onNavigateBack: () -> Unit) {
@@ -57,7 +57,6 @@ fun ThreadSettingsScreen(onNavigateBack: () -> Unit) {
             Spacer(modifier = Modifier.height(16.dp))
 
             var ttsThreads by remember { mutableStateOf(com.lianyu.ai.common.PerfPrefs.ttsThreads(context)) }
-            var embeddingThreads by remember { mutableStateOf(com.lianyu.ai.common.PerfPrefs.embeddingThreads(context)) }
             var llmThreads by remember { mutableStateOf(com.lianyu.ai.common.PerfPrefs.llmThreads(context)) }
             val cpuCores = remember { com.lianyu.ai.common.PerfPrefs.cpuCores() }
             Column(
@@ -89,17 +88,6 @@ fun ThreadSettingsScreen(onNavigateBack: () -> Unit) {
                     onSelect = {
                         ttsThreads = it
                         com.lianyu.ai.common.PerfPrefs.setTtsThreads(context, it)
-                    }
-                )
-                Text(text = "记忆向量线程（默认自动，重启 App 后生效）", fontSize = 12.sp, color = textSecondaryColor)
-                ThreadChipRow(
-                    options = listOf(0) + (1..cpuCores).toList().take(7),
-                    selected = embeddingThreads,
-                    labelOf = { if (it == 0) "自动" else it.toString() },
-                    textSecondaryColor = textSecondaryColor,
-                    onSelect = {
-                        embeddingThreads = it
-                        com.lianyu.ai.common.PerfPrefs.setEmbeddingThreads(context, it)
                     }
                 )
                 Text(text = "大模型线程（默认自动，改完下次生成回复时会重新加载模型）", fontSize = 12.sp, color = textSecondaryColor)

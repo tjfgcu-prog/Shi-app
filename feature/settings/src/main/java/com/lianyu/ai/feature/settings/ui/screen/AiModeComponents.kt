@@ -102,7 +102,7 @@ internal fun AiModeSwitchCard(
 
 /**
  * 云端页里的「对话上下文条数」和「建议设置」两张卡片
- * （原来在总设置的「上下文记忆」页里，现在并入云端页）。
+ * （原来在总设置里单独一页，现在并入云端页）。
  */
 @Composable
 internal fun CloudContextCards(
