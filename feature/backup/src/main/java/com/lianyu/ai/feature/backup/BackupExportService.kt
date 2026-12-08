@@ -8,7 +8,6 @@ import com.lianyu.ai.database.model.ChatMessage
 import com.lianyu.ai.database.model.GroupMessage
 import com.lianyu.ai.database.repository.ChatMessageCrypto
 import com.lianyu.ai.database.repository.UserRepository
-import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.RoleplayProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.SummaryProvider
@@ -46,9 +45,8 @@ class BackupExportService(private val context: Context) {
             groupMessages.addAll(raw.map { ChatMessageCrypto.decryptFromStorage(it).toSnapshot() })
         }
 
-        // 新增数据：我的信息、各角色的"这个角色眼中的我"、摘要（单聊和群聊）、群成员设定、角色扮演设置、长期记忆、世界书
+        // 新增数据：我的信息、各角色的"这个角色眼中的我"、摘要（单聊和群聊）、群成员设定、角色扮演设置、世界书
         val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(context)
-        val memoryProvider = ServiceRegistry.get(MemoryProvider::class.java)
         val summaryProvider = ServiceRegistry.get(SummaryProvider::class.java)
         val chatDetailStore = ChatDetailBackupStore(context)
         val roleplayById = chatDetailStore.readRoleplay(companions.map { it.id })
@@ -60,19 +58,6 @@ class BackupExportService(private val context: Context) {
                 summary = summaryProvider?.getSummary(SummaryScope.COMPANION, c.id).orEmpty(),
                 roleplay = roleplayById[c.id]
             )
-        }
-        // 记忆模块没注册（取不到）时整项留空，导入时就不会动现有记忆
-        val memories = memoryProvider?.let { provider ->
-            buildList {
-                companions.forEach { c ->
-                    val itemsJson = provider.exportMemories(companionId = c.id, groupId = null)
-                    if (itemsJson.isNotEmpty()) add(MemorySnapshot(companionId = c.id, itemsJson = itemsJson))
-                }
-                chatGroups.forEach { g ->
-                    val itemsJson = provider.exportMemories(companionId = null, groupId = g.id)
-                    if (itemsJson.isNotEmpty()) add(MemorySnapshot(groupId = g.id, itemsJson = itemsJson))
-                }
-            }
         }
         val worldBookJson = ServiceRegistry.get(RoleplayProvider::class.java)?.exportWorldBookJson()
         val groupMemberProfiles = GroupMemberProfileStore(context).exportAll().flatMap { (groupId, members) ->
@@ -105,7 +90,6 @@ class BackupExportService(private val context: Context) {
             tokenUsages = tokenUsages,
             selfProfile = userRepository.getSelfProfile(),
             companionExtras = companionExtras,
-            memories = memories,
             worldBookJson = worldBookJson,
             groupSummaries = groupSummaries,
             groupMemberProfiles = groupMemberProfiles

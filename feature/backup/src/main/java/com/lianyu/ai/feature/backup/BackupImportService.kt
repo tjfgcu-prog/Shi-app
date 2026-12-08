@@ -9,7 +9,6 @@ import com.lianyu.ai.database.AppDatabase
 import com.lianyu.ai.database.model.*
 import com.lianyu.ai.database.repository.ChatMessageCrypto
 import com.lianyu.ai.database.repository.UserRepository
-import com.lianyu.ai.domain.MemoryProvider
 import com.lianyu.ai.domain.RoleplayProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.SummaryProvider
@@ -124,11 +123,9 @@ class BackupImportService(private val context: Context) {
     /** 恢复新增数据。备份里没有的项（旧备份）不改动现有数据。 */
     private suspend fun restoreExtras(data: BackupData, oldCompanionIds: List<Long>, oldGroupIds: List<Long>) {
         val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(context)
-        val memoryProvider = ServiceRegistry.get(MemoryProvider::class.java)
         val summaryProvider = ServiceRegistry.get(SummaryProvider::class.java)
 
         data.selfProfile?.let { userRepository.updateSelfProfile(it) }
-        restoreMemories(data, oldCompanionIds, oldGroupIds, memoryProvider)
         data.worldBookJson?.let { ServiceRegistry.get(RoleplayProvider::class.java)?.replaceWorldBookJson(it) }
         restoreGroupSummaries(data, oldGroupIds, summaryProvider)
         restoreGroupMemberProfiles(data)
@@ -193,36 +190,6 @@ class BackupImportService(private val context: Context) {
         }
     }
 
-    /** 恢复长期记忆。备份里没有这一项（旧备份）时不改动现有记忆；有的话按备份替换。 */
-    private suspend fun restoreMemories(
-        data: BackupData,
-        oldCompanionIds: List<Long>,
-        oldGroupIds: List<Long>,
-        memoryProvider: MemoryProvider?
-    ) {
-        val memories = data.memories ?: return
-        val provider = memoryProvider ?: return
-        val companionItems = memories.filter { it.companionId != null }.associateBy { it.companionId }
-        val groupItems = memories.filter { it.groupId != null }.associateBy { it.groupId }
-        val newCompanionIds = data.companions.map { it.id }
-        val newGroupIds = data.chatGroups.map { it.id }
-
-        // 备份里没有的旧角色/群聊：清掉记忆，避免残留
-        (oldCompanionIds - newCompanionIds.toSet()).forEach { provider.deleteCompanionMemories(it) }
-        (oldGroupIds - newGroupIds.toSet()).forEach { provider.deleteGroupMemories(it) }
-        // 备份里的角色/群聊：有记忆的按备份替换，没有的清空
-        newCompanionIds.forEach { id ->
-            val snapshot = companionItems[id]
-            if (snapshot != null) provider.importMemories(companionId = id, groupId = null, json = snapshot.itemsJson)
-            else provider.deleteCompanionMemories(id)
-        }
-        newGroupIds.forEach { id ->
-            val snapshot = groupItems[id]
-            if (snapshot != null) provider.importMemories(companionId = null, groupId = id, json = snapshot.itemsJson)
-            else provider.deleteGroupMemories(id)
-        }
-    }
-    
     /** 安全枚举解析：无效值回退到默认 */
     private inline fun <reified T : Enum<T>> safeEnum(name: String): T {
         return try { enumValueOf<T>(name) }
