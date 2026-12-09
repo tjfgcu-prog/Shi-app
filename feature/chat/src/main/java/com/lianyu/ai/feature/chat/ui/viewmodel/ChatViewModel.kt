@@ -343,7 +343,7 @@ class ChatViewModel(
                     val batches = if (batch.size <= ChatConstants.MESSAGE_BATCH_MAX_SIZE) {
                         listOf(batch.toList())
                     } else {
-                        ChatDebugLog.log("[ChatVM] Batch overflow: ${batch.size} > $ChatConstants.MESSAGE_BATCH_MAX_SIZE, splitting into chunks")
+                        ChatDebugLog.log("[ChatVM] Batch overflow: ${batch.size} > ${ChatConstants.MESSAGE_BATCH_MAX_SIZE}, splitting into chunks")
                         batch.chunked(ChatConstants.MESSAGE_BATCH_MAX_SIZE)
                     }
 

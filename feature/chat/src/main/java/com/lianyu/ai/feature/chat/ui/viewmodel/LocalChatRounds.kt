@@ -11,15 +11,18 @@ import com.lianyu.ai.database.model.ChatMessage
 internal fun splitIntoRounds(messages: List<ChatMessage>): List<List<ChatMessage>> {
     val rounds = ArrayList<List<ChatMessage>>()
     var current = ArrayList<ChatMessage>()
+    var hasUser = false
     var sawReply = false
     for (m in messages) {
-        if (m.isFromUser && sawReply) {
+        // 当前这一轮已经有用户消息、也有对方回复，这时又来一条用户消息 → 新的一轮
+        if (m.isFromUser && hasUser && sawReply) {
             rounds.add(current)
             current = ArrayList()
+            hasUser = false
             sawReply = false
         }
         current.add(m)
-        if (!m.isFromUser) sawReply = true
+        if (m.isFromUser) hasUser = true else sawReply = true
     }
     if (current.isNotEmpty()) rounds.add(current)
     return rounds
