@@ -28,4 +28,6 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.security.crypto)
     implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit)
 }
