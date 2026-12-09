@@ -77,7 +77,8 @@ class GroupChatViewModel(
     private val groupMessageRepository = GroupMessageRepository(database.groupMessageDao())
     private val chatGroupRepository = ChatGroupRepository(database.chatGroupDao())
     private val companionRepository = CompanionRepository(database.companionDao())
-    private val userRepository = UserRepository(getApplication())
+    // 用注册表里共用的那个实例：在「我」页改了名字，群聊里马上能看到
+    private val userRepository = ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(getApplication())
     private val aiServiceProvider: AiServiceProvider by lazy {
         ServiceRegistry.get(AiServiceProvider::class.java)
             ?: throw IllegalStateException("AiServiceProvider not registered")
@@ -315,7 +316,7 @@ class GroupChatViewModel(
     ) {
         val maxRounds = if (activeCompanions.size == 1) 1 else ChatConstants.GROUP_CHAT_AUTO_ROUNDS
         for (round in 1..maxRounds) {
-            Log.d("GroupChatM", "=== 第 $round / $ChatConstants.GROUP_CHAT_AUTO_ROUNDS 轮开始 ===")
+            Log.d("GroupChatM", "=== 第 $round / ${ChatConstants.GROUP_CHAT_AUTO_ROUNDS} 轮开始 ===")
 
             val roundMembers = if (round == 1 && userMentionedIds.isNotEmpty()) {
                 activeCompanions.filter { userMentionedIds.contains(it.id) }.also {
