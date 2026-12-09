@@ -390,7 +390,7 @@ class AiService(context: Context) : AiServiceProvider {
                     
                     recordTokenUsage(companion.id, messages.size, rawResponse.length)
 
-                    val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse, sortedHistory)
+                    val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse)
                     SecureLog.api("SEND", "Response length=${cleaned.length}")
 
                     AiResponse(cleaned, reasoning)
@@ -451,7 +451,7 @@ class AiService(context: Context) : AiServiceProvider {
                         callAnthropic(config, messages, systemPrompt)
                     }
                 }
-                val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse, sortedMessages)
+                val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse)
                 val singleLine = cleaned
                     .replace(Regex("\\r\\n|\\r|\\n+"), "，")
                     .replace(Regex("，{2,}"), "，")
@@ -531,7 +531,7 @@ class AiService(context: Context) : AiServiceProvider {
                         }
                     }
                     if (rawResponse.isBlank()) throw Exception("API返回空内容")
-                    val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse, sortedHistory)
+                    val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse)
 
                     cleaned
                 } catch (e: Exception) {
@@ -1525,7 +1525,7 @@ class AiService(context: Context) : AiServiceProvider {
 
                     recordTokenUsage(companion.id, sortedHistory.size, rawResponse.length)
 
-                    val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse, sortedHistory)
+                    val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse)
                     SecureLog.api("VISION", "Response length=${cleaned.length}")
 
                     AiResponse(cleaned)

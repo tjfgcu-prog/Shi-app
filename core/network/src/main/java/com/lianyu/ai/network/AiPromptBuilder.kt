@@ -202,7 +202,7 @@ object AiPromptBuilder {
         return true
     }
 
-    internal fun applyPersonaPostProcessing(response: String, recentMessages: List<ChatMessage>): String {
+    internal fun applyPersonaPostProcessing(response: String): String {
         var cleaned = response
             .replace(Regex("(?is)<think[^>]*>[\\s\\S]*?</think\\s*>"), "")
             .replace(Regex("(?is)<thinking[^>]*>[\\s\\S]*?</thinking\\s*>"), "")
@@ -217,19 +217,6 @@ object AiPromptBuilder {
         }
         if (cleaned.isEmpty()) {
             cleaned = response.trim()
-        }
-
-        // 检测最近5轮内的重复称呼
-        val recentAiMessages = recentMessages.filter { !it.isFromUser }.takeLast(5)
-        for (aiMsg in recentAiMessages) {
-            val words = aiMsg.content.split(Regex("[，。！？!?\\s,.]+")).filter { it.length >= 2 }
-            for (word in words) {
-                if (word in setOf("宝宝", "亲爱的", "宝贝", "笨蛋", "傻瓜", "小可爱", "乖乖", "主人")) continue
-                if (cleaned.contains(word) && word.length >= 2) {
-                    SecureLog.w("AiService", "Persona: repeat word '$word' detected in last 5 rounds")
-                    break
-                }
-            }
         }
 
         return cleaned
