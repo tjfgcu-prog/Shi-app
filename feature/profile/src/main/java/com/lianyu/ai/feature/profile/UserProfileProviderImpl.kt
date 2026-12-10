@@ -2,6 +2,7 @@ package com.lianyu.ai.feature.profile
 
 import android.content.Context
 import com.lianyu.ai.database.repository.UserRepository
+import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.UserProfileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +16,9 @@ import kotlinx.coroutines.launch
 class UserProfileProviderImpl(context: Context) : UserProfileProvider {
 
     private val appContext = context.applicationContext
-    private val repository = UserRepository(appContext)
+    // 用注册表里共用的那个实例：「我」页改名、换头像用的是它，这里才能马上读到新值；
+    // 自己新建一个实例的话，昵称和头像的状态流是各管各的，改完要重启 App 才同步
+    private val repository by lazy { ServiceRegistry.get(UserRepository::class.java) ?: UserRepository(appContext) }
 
     // 用于订阅 StateFlow 的内部作用域，生命周期与 Application 一致
     private val observerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
