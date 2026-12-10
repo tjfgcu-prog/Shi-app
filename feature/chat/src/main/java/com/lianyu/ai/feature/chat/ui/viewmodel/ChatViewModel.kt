@@ -774,17 +774,15 @@ class ChatViewModel(
      * @param history 聊天历史
      * @param stickerProbability 表情包概率
      * @param userContentForSummary 用于记录摘要的用户内容
-     * @param imagePath 图片路径（视觉模型），null 则用普通文本模型
      * @param batchMessageCount 批量消息数量（>1表示多条消息合并处理）
      */
     private fun CoroutineScope.startAiResponse(
         history: List<ChatMessage>,
         stickerProbability: Int,
         userContentForSummary: String,
-        imagePath: String? = null,
         batchMessageCount: Int = 1
     ) = launch {
-        ChatDebugLog.log("[ChatVM] startAiResponse LAUNCHED, companionId=$companionId, imagePath=$imagePath, batchMsgCount=$batchMessageCount")
+        ChatDebugLog.log("[ChatVM] startAiResponse LAUNCHED, companionId=$companionId, batchMsgCount=$batchMessageCount")
         enterLoading()
         try {
             val companion = _companionData.value
@@ -807,11 +805,7 @@ class ChatViewModel(
             ChatDebugLog.log("[ChatVM] startAiResponse: companion loaded, calling AI service...")
             // 严格跟随全局模式：本地模式只走本地模型，云端模式只走云端 API，互不回退
             val localMode = appSettingsStore.getAiModeLocal()
-            val aiResponse = if (imagePath != null) {
-                withTimeoutOrNull(TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS) {
-                    aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, stickerProbability)
-                } ?: throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
-            } else if (localMode) {
+            val aiResponse = if (localMode) {
                 AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
                     generateWithLocalModel(companion)
                 } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
@@ -837,7 +831,6 @@ class ChatViewModel(
                 reasoning = aiResponse.reasoningContent,
                 userContentForSummary = userContentForSummary,
                 logMessage = if (batchMessageCount > 1) "AI batch response received (${batchMessageCount} msgs)"
-                           else if (imagePath != null) "AI image response received"
                            else "AI response received",
                 stickersEnabled = !localMode  // 本地模式不发表情包
             )

@@ -4,7 +4,6 @@ import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.common.StickerInfo
 import com.lianyu.ai.common.StickerManager
-import com.lianyu.ai.common.TimeoutBudgets
 import com.lianyu.ai.common.text.MessageSegmenter
 
 import com.lianyu.ai.database.model.ChatMessage
@@ -23,7 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** 语音回复模式下，单个气泡最多多少字（单条语音最长约 60 秒，中文约 4~5 字/秒，留出余量） */
 private const val VOICE_CHUNK_MAX_CHARS = 200
