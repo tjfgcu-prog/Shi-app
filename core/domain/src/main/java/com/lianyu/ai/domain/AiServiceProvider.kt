@@ -141,7 +141,6 @@ interface AiServiceProvider {
      * @param companion 伴侣角色信息
      * @param history 聊天历史消息
      * @param customSystemPrompt 自定义系统提示词
-     * @param stickerProbability 表情包发送概率 (0-100)
      * @param companionNameMap 角色 ID→名称 映射
      * @return AI 响应文本
      */
@@ -149,7 +148,6 @@ interface AiServiceProvider {
         companion: AiCompanionInfo,
         history: List<AiChatMessage>,
         customSystemPrompt: String,
-        stickerProbability: Int = 30,
         companionNameMap: Map<Long, String> = emptyMap()
     ): String
 
