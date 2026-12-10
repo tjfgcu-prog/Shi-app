@@ -1,7 +1,6 @@
 package com.lianyu.ai.network
 
 import com.lianyu.ai.common.RolePromptProvider
-import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.database.model.ChatMessage
 import com.lianyu.ai.database.model.CompanionEntity as CompanionModel
 import com.lianyu.ai.domain.ProactiveMessageSettings
@@ -262,7 +261,7 @@ object AiPromptBuilder {
             val worldSection = if (roleplay.contextText.isNotBlank()) "\n\n${roleplay.contextText}\n" else ""
             return basePrompt + userProfileSection + summarySection + worldSection + timeSection + "\n" + roleplay.rulesText
         }
-        return basePrompt + userProfileSection + summarySection + timeSection + "\n" + buildPersonaRules(persona, companion.speakingStyle, availableStickers, stickerProbability, innerThoughtEnabled, limited = false)
+        return basePrompt + userProfileSection + summarySection + timeSection + "\n" + buildPersonaRules(persona, availableStickers, stickerProbability, innerThoughtEnabled, limited = false)
     }
 
     internal fun extractPersona(companion: CompanionModel): String {
@@ -301,7 +300,7 @@ object AiPromptBuilder {
      *   主动消息、病娇消息用，保持现状；false：云端聊天用，不限制长度和格式，
      *   只保留风格规则和「不输出思考、不出戏」。
      */
-    internal fun buildPersonaRules(persona: String, speakingStyle: String? = null, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, limited: Boolean = true): String {
+    internal fun buildPersonaRules(persona: String, availableStickers: List<String> = emptyList(), stickerProbability: Int = 30, innerThoughtEnabled: Boolean = false, limited: Boolean = true): String {
         val punctuationRule = "每句话结尾必须用标点符号（。！？～…），句子之间也用标点连接，绝对不要用空格代替标点。"
 
         val stickerRule = if (availableStickers.isNotEmpty()) {
@@ -397,7 +396,7 @@ ${innerThoughtExamples}${RolePromptProvider.getExamples()}
             appendLine()
             appendLine(buildProactiveTimeContext())
             appendLine()
-            appendLine(buildPersonaRules(persona, companion.speakingStyle))
+            appendLine(buildPersonaRules(persona))
         }
     }
 

@@ -493,7 +493,6 @@ class AiService(context: Context) : AiServiceProvider {
         companion: CompanionModel?,
         history: List<ChatMessage>,
         customSystemPrompt: String,
-        stickerProbability: Int = 30,
         companionNameMap: Map<Long, String> = emptyMap()
     ): String {
         if (companion == null) return "抱歉，找不到角色信息。"
@@ -1896,12 +1895,11 @@ class AiService(context: Context) : AiServiceProvider {
         companion: AiCompanionInfo,
         history: List<AiChatMessage>,
         customSystemPrompt: String,
-        stickerProbability: Int,
         companionNameMap: Map<Long, String>
     ): String {
         val entity = companion.toCompanionEntity()
         val messages = history.map { it.toChatMessage() }
-        return sendMessageWithCustomSystem(entity, messages, customSystemPrompt, stickerProbability, companionNameMap)
+        return sendMessageWithCustomSystem(entity, messages, customSystemPrompt, companionNameMap)
     }
 
     override suspend fun generateFollowUpQuestion(
