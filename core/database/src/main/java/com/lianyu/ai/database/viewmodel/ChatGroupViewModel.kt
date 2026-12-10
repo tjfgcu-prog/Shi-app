@@ -40,17 +40,4 @@ class ChatGroupViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
     }
-
-    fun deleteGroup(group: ChatGroup) {
-        viewModelScope.launch {
-            repository.deleteGroup(group)
-            memberProfileStore.removeGroup(group.id)
-        }
-    }
-
-    fun updateGroup(group: ChatGroup) {
-        viewModelScope.launch {
-            repository.updateGroup(group)
-        }
-    }
 }
