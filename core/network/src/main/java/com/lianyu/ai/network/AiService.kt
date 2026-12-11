@@ -984,6 +984,13 @@ class AiService(context: Context) : AiServiceProvider {
         } else base
     }
 
+    /**
+     * 历史消息交给模型的文字：图片消息的 content 是本机文件路径（群聊里是 "[图片] 路径"），
+     * 路径对模型没有意义还白占 token，统一换成「[图片]」。
+     */
+    private fun ChatMessage.modelText(): String =
+        if (type == MessageType.IMAGE || content.startsWith("[图片]")) "[图片]" else content
+
     private fun buildMessages(
         history: List<ChatMessage>,
         systemPrompt: String,
@@ -1004,8 +1011,9 @@ class AiService(context: Context) : AiServiceProvider {
         val isLastFromUser = lastMsg?.isFromUser == true
 
         filteredHistory.forEach { msg ->
-            val content = if (msg.isFromUser && msg.content.startsWith("[") && msg.content.endsWith("]")) {
-                val inner = msg.content.removeSurrounding("[", "]")
+            val text = msg.modelText()
+            val content = if (msg.isFromUser && text != "[图片]" && text.startsWith("[") && text.endsWith("]")) {
+                val inner = text.removeSurrounding("[", "]")
                 val label = when {
                     inner.startsWith("sticker_", ignoreCase = true) -> "表情包"
                     inner.length > 20 -> "表情包"
@@ -1013,7 +1021,7 @@ class AiService(context: Context) : AiServiceProvider {
                 }
                 "用户发送了一个表情包：[$label]"
             } else {
-                msg.content
+                text
             }
             messages.add(Message(
                 role = if (msg.isFromUser) "user" else "assistant",
@@ -1636,7 +1644,7 @@ class AiService(context: Context) : AiServiceProvider {
                     } else {
                         val msgObj = org.json.JSONObject()
                         msgObj.put("role", if (msg.isFromUser) "user" else "assistant")
-                        msgObj.put("content", msg.content)
+                        msgObj.put("content", msg.modelText())
                         messagesJson.put(msgObj)
                     }
                 }
@@ -1753,7 +1761,7 @@ class AiService(context: Context) : AiServiceProvider {
             } else if (msg.isFromUser || !msg.isFromUser) {
                 val msgObj = org.json.JSONObject()
                 msgObj.put("role", if (msg.isFromUser) "user" else "assistant")
-                msgObj.put("content", msg.content)
+                msgObj.put("content", msg.modelText())
                 anthropicMessages.put(msgObj)
             }
         }
@@ -1964,7 +1972,7 @@ class AiService(context: Context) : AiServiceProvider {
                 for (msg in recentContext) {
                     messages.add(Message(
                         role = if (msg.isFromUser) "user" else "assistant",
-                        content = msg.content
+                        content = msg.modelText()
                     ))
                 }
                 messages.add(Message("user", followUpInstruction))
