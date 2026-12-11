@@ -34,8 +34,18 @@ internal class SummaryStore(context: Context) {
         return runCatching { json.decodeFromString<SummaryState>(f.readText()) }.getOrNull()
     }
 
+    /** 先写临时文件再改名：写到一半被杀进程也不会把原来的摘要文件写坏。 */
     fun save(scope: SummaryScope, id: Long, state: SummaryState) {
-        runCatching { file(scope, id).writeText(json.encodeToString(state)) }
+        runCatching {
+            val target = file(scope, id)
+            val text = json.encodeToString(state)
+            val tmp = File(dir, target.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(target)) {
+                target.writeText(text)
+                tmp.delete()
+            }
+        }
     }
 
     fun delete(scope: SummaryScope, id: Long) {
