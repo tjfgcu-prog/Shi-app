@@ -7,6 +7,7 @@ import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.TimeoutBudgets
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.LocalModelProvider
+import com.lianyu.ai.domain.LocalModelStatus
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.SummaryProvider
 import com.lianyu.ai.domain.SummaryScope
@@ -51,6 +52,10 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         private const val LOCAL_REPLY_CHARS = 200
         private const val CLOUD_USER_CHARS = 500
         private const val CLOUD_REPLY_CHARS = 1000
+
+        /** 本地摘要：给提示词模板、示例和回复留出的字数（字数当 token 估），以及待摘要轮次至少给的预算。 */
+        private const val SUMMARY_LOCAL_RESERVE = 1200
+        private const val MIN_TURNS_BUDGET = 400
 
         /** 等待本地摘要队列时，在摘要自身超时之外多留的余量。 */
         private const val AWAIT_MARGIN_MS = 30_000L
@@ -201,6 +206,13 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         if (finished == null) dbg("[摘要] 等待本地摘要超时，放行聊天")
     }
 
+    /** 本地模型当前加载的上下文长度（token）；读不到时按最小的 4K 算。 */
+    private fun localContextLength(model: LocalModelProvider): Int = when (val st = model.getStatus()) {
+        is LocalModelStatus.Loaded -> st.contextLength
+        is LocalModelStatus.Generating -> st.contextLength
+        else -> 4096
+    }
+
     private fun buildPrompt(
         scope: SummaryScope,
         ownerName: String?,
@@ -262,8 +274,13 @@ class SummaryManager(private val context: Context) : SummaryProvider {
             dbg("[摘要] 本地模式但本地模型未启用，这次不做摘要 $key")
             return
         }
-        val prompt = buildPrompt(scope, ownerName, snapshot.summary, batch, maxChars)
-        dbg("[摘要] 开始 $key 待摘要=${batch.size}轮 提示词=${prompt.length}字 上限=${maxChars}字 通道=${if (local) "本地模型" else "云端API"}")
+        // 本地：按上下文长度挑最近的几轮（给回复、提示词模板和旧摘要留出空间）；云端不限
+        val turnsForPrompt = if (localModel != null) {
+            val budget = localContextLength(localModel) - SUMMARY_LOCAL_RESERVE - snapshot.summary.length
+            selectRecentTurns(batch, budget.coerceAtLeast(MIN_TURNS_BUDGET))
+        } else batch
+        val prompt = buildPrompt(scope, ownerName, snapshot.summary, turnsForPrompt, maxChars)
+        dbg("[摘要] 开始 $key 待摘要=${batch.size}轮 送入=${turnsForPrompt.size}轮 提示词=${prompt.length}字 上限=${maxChars}字 通道=${if (local) "本地模型" else "云端API"}")
 
         val raw = runCatching {
             if (localModel != null) {

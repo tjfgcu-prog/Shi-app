@@ -19,6 +19,22 @@ internal data class SummaryState(
     val pendingTurns: List<String> = emptyList()
 )
 
+/**
+ * 从待摘要的轮次里挑最近的若干轮，总字数不超过 [budget]；至少留最新一轮。
+ * 本地模型上下文有限，之前的摘要连续失败攒下很多轮时，不能一股脑全塞进去，
+ * 否则提示词超长，下一次还是失败，永远摘不出来。
+ */
+internal fun selectRecentTurns(turns: List<String>, budget: Int): List<String> {
+    val picked = ArrayList<String>()
+    var total = 0
+    for (turn in turns.asReversed()) {
+        if (picked.isNotEmpty() && total + turn.length > budget) break
+        picked.add(turn)
+        total += turn.length
+    }
+    return picked.asReversed()
+}
+
 /** 摘要状态存取：每个角色/群一个 JSON 文件，放在 filesDir/summary 下。 */
 internal class SummaryStore(context: Context) {
 
