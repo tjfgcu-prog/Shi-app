@@ -3,6 +3,7 @@ package com.lianyu.ai.feature.chat.data
 import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.common.SecureLog
+import com.lianyu.ai.common.VoiceMessageCodec
 import com.lianyu.ai.database.model.ChatMessage
 import com.lianyu.ai.database.repository.ChatRepository
 import com.lianyu.ai.database.repository.filterDecrypted
@@ -67,7 +68,7 @@ class ChatContextResolver(
         }
 
         SecureLog.d("ChatContextResolver", "Fetching AI context for companion=$companionId, limit=$limit")
-        val history = chatRepository.getRecentMessagesSync(companionId, limit).filterDecrypted()
+        val history = chatRepository.getRecentMessagesSync(companionId, limit).filterDecrypted().map { it.forAi() }
         synchronized(cacheLock) {
             contextCache[companionId] = lastMessageId to history
         }
@@ -76,8 +77,15 @@ class ChatContextResolver(
 
     /** 获取追问/重生成等辅助流程使用的少量最近历史 */
     suspend fun getShortHistoryForAi(companionId: Long, shortLimit: Int): List<ChatMessage> {
-        return chatRepository.getRecentMessagesSync(companionId, shortLimit).filterDecrypted()
+        return chatRepository.getRecentMessagesSync(companionId, shortLimit).filterDecrypted().map { it.forAi() }
     }
+
+    /**
+     * 给 AI 看的历史里，语音消息只留原文：库里存的是「[语音] 5"」+ 分隔符 + 原文，
+     * 原样喂给模型，它会把时长前缀当成对话内容。
+     */
+    private fun ChatMessage.forAi(): ChatMessage =
+        if (content.startsWith("[语音]")) copy(content = VoiceMessageCodec.plainText(content)) else this
 
     /** 清空指定 companion 的上下文缓存；退出聊天时调用 */
     fun clearCache(companionId: Long) {
