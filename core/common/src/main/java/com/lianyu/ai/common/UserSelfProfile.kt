@@ -79,7 +79,7 @@ data class UserSelfProfile(
         return buildString {
             append("（提示：用户这是在问用户自己的事，不是在问你。")
             if (known.isNotEmpty()) append(known.joinToString("；")).append("。请据此如实回答，别说成是你自己的。")
-            if (unknown.isNotEmpty()) append("用户没告诉过你他的").append(unknown.joinToString("、")).append("，不要编，可以问问对方。")
+            if (unknown.isNotEmpty()) append("用户没告诉过你对方的").append(unknown.joinToString("、")).append("，不要编，可以问问对方。")
             append("）")
         }
     }
