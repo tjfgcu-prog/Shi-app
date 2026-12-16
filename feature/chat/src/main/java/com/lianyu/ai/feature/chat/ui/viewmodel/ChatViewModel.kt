@@ -793,10 +793,9 @@ class ChatViewModel(
             turnState.sendMessageJob?.join()
             ChatDebugLog.log("[ChatVM] doSendMessage: AI job completed normally")
         } catch (e: CancellationException) {
-            // [P0 FIX] 批量替换是预期行为：新批次开始时会取消旧批次。
-            // 如果在这里重新抛出 CancellationException，会导致整个消息消费者协程退出，
-            // 后续所有消息只被乐观存库但永远不会触发 AI 回复。
-            ChatDebugLog.log("[ChatVM] AI job cancelled (superseded by newer batch), returning to consumer")
+            // join() 只有在"消费者协程自己被取消"时才会抛出；被 join 的回复任务被取消（重新生成、
+            // 发图片打断等），join 是正常返回的。这里不重新抛出，消费者下一次挂起时会再次感知取消，由最外层退出。
+            ChatDebugLog.log("[ChatVM] doSendMessage: consumer cancelled while waiting for AI job, returning")
             return@doSendMessageLocked
         }
     }
@@ -947,7 +946,7 @@ class ChatViewModel(
      *
      * [P0 FIX] regenerate是用户主动触发的操作，cancel+replace语义正确：
      * 用户点击"重新生成"时，期望取消当前处理并立即重新生成。
-     * 这会中断队列消费者的.join()等待（抛CancellationException），消费者会继续处理下一条。
+     * 被取消的回复任务会正常结束，消费者的 join() 随之返回，继续处理下一条。
      * 与自动发送新消息的场景不同，regenerate不需要走messageQueue（用户明确意图）。
      */
     fun regenerateMessage(targetMessage: ChatMessage) {
