@@ -191,6 +191,30 @@ class ChatViewModel(
     private val _events = MutableSharedFlow<ChatUiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<ChatUiEvent> = _events.asSharedFlow()
 
+    /** 聊天页已关闭（onCleared 之后）。后台还在跑的回复失败时，事件没人接收，改为留给下次进来的页面显示。 */
+    @Volatile private var cleared = false
+
+    /** 回复流程里的失败提示：页面还在就直接弹；页面已关闭就留着，用户回到聊天页时再弹。 */
+    private fun emitReplyError(message: String) {
+        if (cleared) ChatReplyRegistry.postError(companionId, message)
+        else _events.tryEmit(ChatUiEvent.Error(message))
+    }
+
+    /**
+     * 补显示"页面关闭期间回复失败"的提示：进来之前留下的、进来之后才失败的都会接上。
+     * 等界面开始接收事件后再发，否则会丢。
+     */
+    private fun observePendingReplyError() {
+        viewModelScope.launch {
+            ChatReplyRegistry.pendingError(companionId).collect { pending ->
+                if (pending == null) return@collect
+                val message = ChatReplyRegistry.takeError(companionId) ?: return@collect
+                _events.subscriptionCount.first { it > 0 }
+                _events.emit(ChatUiEvent.Error(message))
+            }
+        }
+    }
+
     companion object {
         // ── 本地模式提示词 ──
         /** 本地历史一次最多取多少条消息再按轮分组（够 10 轮，每轮可能有多个气泡）。 */
@@ -291,6 +315,7 @@ class ChatViewModel(
         loadAvailableApis()
         observeMessages()
         observeReplyProgress()
+        observePendingReplyError()
         loadUserProfile()
         startMessageConsumer()
     }
@@ -383,7 +408,7 @@ class ChatViewModel(
                             doSendMessage(batch = subBatch)
                         } catch (e: Exception) {
                             SecureLog.e("ChatViewModel", "doSendMessage failed for sub-batch ${batchIndex + 1}", e)
-                            _events.tryEmit(ChatUiEvent.Error("消息发送失败: ${e.message?.take(50) ?: "未知错误"}"))
+                            emitReplyError("消息发送失败: ${e.message?.take(50) ?: "未知错误"}")
                         }
                     }
 
@@ -754,7 +779,7 @@ class ChatViewModel(
         // 排队期间模式或模型状态可能变了，这里再检查一次；
         // 不能生成就弹提示条（用户消息已在 sendMessage 中乐观存库显示），不存进聊天记录
         blockedHint()?.let { hint ->
-            _events.tryEmit(ChatUiEvent.Error(hint))
+            emitReplyError(hint)
             return@doSendMessageLocked
         }
 
@@ -848,7 +873,7 @@ class ChatViewModel(
             val aiContent = aiResponse.content
             ChatDebugLog.log("[ChatVM] startAiResponse: AI response received, length=${aiContent.length}, startsWithToast=${aiContent.startsWith("[TOAST]")}")
             if (aiContent.startsWith("[TOAST]")) {
-                _events.tryEmit(ChatUiEvent.Error(aiContent.removePrefix("[TOAST]")))
+                emitReplyError(aiContent.removePrefix("[TOAST]"))
                 // 同上：finally 会执行 exitLoading()
                 return@launch
             }
@@ -873,7 +898,7 @@ class ChatViewModel(
             if (!isExpectedSupersede) {
                 // 非预期的取消——可能是网络超时或系统级中断
                 ChatDebugLog.log("[ChatVM] UNEXPECTED cancellation: $cancelReason")
-                _events.tryEmit(ChatUiEvent.Error("回复被打断，请重试"))
+                emitReplyError("回复被打断，请重试")
             } else {
                 // 预期的取消（新批次替换）——新回复马上到来，不存占位消息
                 ChatDebugLog.log("[ChatVM] Expected cancellation (batch superseded): $cancelReason")
@@ -882,9 +907,9 @@ class ChatViewModel(
             val rawMessage = e.message ?: "发送失败"
             ChatDebugLog.log("[ChatVM] startAiResponse EXCEPTION: ${e.javaClass.simpleName}: $rawMessage")
             if (rawMessage.startsWith("[TOAST]")) {
-                _events.tryEmit(ChatUiEvent.Error(rawMessage.removePrefix("[TOAST]")))
+                emitReplyError(rawMessage.removePrefix("[TOAST]"))
             } else {
-                _events.tryEmit(ChatUiEvent.Error(rawMessage))
+                emitReplyError(rawMessage)
             }
             SecureLog.e("ChatViewModel", "AI response failed", e)
         } finally {
@@ -1253,6 +1278,7 @@ class ChatViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        cleared = true
         // 离开聊天后别让语音继续在后台播
         com.lianyu.ai.uicommon.component.VoicePlayer.stop()
         // 只关闭消息队列，不取消消费者：消费者跑在应用级作用域，
