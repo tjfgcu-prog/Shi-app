@@ -126,5 +126,20 @@ object VoiceMessageCodec {
         val text = content.substringAfter(SEPARATOR)
         return text.ifBlank { null }
     }
+
+    /**
+     * 给 AI 看的文字：语音消息只留原文，去掉「[语音] 5"」时长前缀和不可见分隔符；
+     * 不是语音消息就原样返回。
+     * 历史里带着这个前缀，AI 会把它当成对话内容，小模型尤其容易被带偏。
+     */
+    fun plainText(content: String): String {
+        if (!content.startsWith("[语音]")) return content
+        val text = if (content.contains(SEPARATOR)) {
+            content.substringAfter(SEPARATOR)
+        } else {
+            content.replaceFirst(Regex("^\\[语音]\\s*\\d+[\"秒]?"), "")
+        }
+        return text.trim()
+    }
 }
 
