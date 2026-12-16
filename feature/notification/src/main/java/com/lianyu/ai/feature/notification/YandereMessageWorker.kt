@@ -184,7 +184,7 @@ class YandereMessageWorker(
     )
 
     private fun com.lianyu.ai.database.model.ChatMessage.toAiChatMessage() = AiChatMessage(
-        isFromUser = isFromUser, content = content, timestamp = timestamp,
+        isFromUser = isFromUser, content = com.lianyu.ai.common.VoiceMessageCodec.plainText(content), timestamp = timestamp,
         type = when (type) {
             MessageType.IMAGE -> AiMessageType.IMAGE
             else -> AiMessageType.TEXT
