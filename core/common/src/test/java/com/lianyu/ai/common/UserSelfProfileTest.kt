@@ -118,6 +118,7 @@ class UserSelfProfileTest {
         assertTrue(hint.contains("没告诉过你"))
         assertTrue(hint.contains("年龄"))
         assertFalse(hint.contains("用户今年"))
+        assertFalse(hint.contains("他"))
     }
 
     @Test
