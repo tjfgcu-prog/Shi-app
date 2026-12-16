@@ -72,6 +72,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 
 
@@ -211,21 +212,30 @@ class ChatViewModel(
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-    private val _activeRequests = java.util.concurrent.atomic.AtomicInteger(0)
 
+    // 回复进度放在进程级的 ChatReplyRegistry 里，不跟着聊天页走：
+    // 退出聊天页再进来，新的 ViewModel 也能看到「这个角色还有回复在生成」，继续显示"对方正在输入…"。
+    // 每个 enterLoading() 必须恰好配一个 exitLoading()，exitLoading() 一律只放在 finally 里。
     private fun enterLoading() {
-        if (_activeRequests.incrementAndGet() == 1) {
-            _isLoading.value = true
-            chatTypingState.startTyping()
-        }
+        ChatReplyRegistry.begin(companionId)
     }
 
     private fun exitLoading() {
-        // [P1 REVIEW FIX] decrementAndGet 可能返回负值（finally + 手动 exitLoading 双重调用）。
-        // 用 coerceAtLeast(0) 兜底，避免计数器变负导致 enterLoading 的 ==1 永不成立、loading 永久失效。
-        if (_activeRequests.decrementAndGet().coerceAtLeast(0) == 0) {
-            _isLoading.value = false
-            chatTypingState.stopTyping()
+        ChatReplyRegistry.end(companionId)
+    }
+
+    /** 跟着进程级的回复进度走：本页的 ViewModel 是新建的，后台还在生成的回复也要显示"对方正在输入…"。 */
+    private fun observeReplyProgress() {
+        viewModelScope.launch {
+            ChatReplyRegistry.isBusy(companionId).collect { busy ->
+                if (busy) {
+                    if (!chatTypingState.isTyping.value) chatTypingState.startTyping()
+                    _isLoading.value = true
+                } else {
+                    chatTypingState.stopTyping()
+                    _isLoading.value = false
+                }
+            }
         }
     }
 
@@ -280,6 +290,7 @@ class ChatViewModel(
         loadCompanionData()
         loadAvailableApis()
         observeMessages()
+        observeReplyProgress()
         loadUserProfile()
         startMessageConsumer()
     }
@@ -292,7 +303,9 @@ class ChatViewModel(
 
     private fun startMessageConsumer() {
         ChatDebugLog.log("[ChatVM] startMessageConsumer called, companionId=$companionId")
-        applicationApiScope.launch {
+        // 消费者跑在应用级作用域：退出聊天页不会把它取消，队列里已经发出、还没回复的消息照样会被回复。
+        // 退出时 onCleared 只关闭队列，消费者把队列里剩下的批次处理完就自己结束。
+        chatBackgroundScope.launch(_appExceptionHandler) {
             ChatDebugLog.log("[ChatVM] consumer coroutine STARTED (batch-merge mode)")
             try {
                 val batch = mutableListOf<String>()
@@ -571,7 +584,11 @@ class ChatViewModel(
         val innerThoughtEnabled = appSettingsStore.getInnerThoughtEnabled(companion.id)
 
         val name = companion.name
-        val userProfileText = userRepository?.getEffectiveSelfProfile(companion.id)?.toPromptText().orEmpty()
+        val selfProfile = userRepository?.getEffectiveSelfProfile(companion.id)
+        val userProfileText = selfProfile?.toPromptText().orEmpty()
+        // 用户这一轮问的是"关于用户自己"的事（名字、年龄、身高、性别……）时，把答案直接摆在问题前面。
+        // 小模型对放在提示词最前面的资料记不牢；只在真的被问到时才加，免得它没事就背资料（同下面的时间）。
+        val askHint = selfProfile?.askHint(recent.takeLastWhile { it.isFromUser }.joinToString("\n") { it.localText() }).orEmpty()
         val summaryContext = summaryProvider.getSummaryContext(SummaryScope.COMPANION, companion.id)
 
         // 窗口：正常 5 轮（含这次要回复的这一轮）；摘要失败时把没被覆盖的轮次也带上，最多 10 轮
@@ -663,7 +680,11 @@ class ChatViewModel(
         val historyText = roundTexts.drop(keepFrom).joinToString("\n")
 
         // prompt = 最近若干轮对话记录 + 明确指令，让 GgufLocalModel 拼出来的 user 块里包含完整上下文
-        val localPrompt = "$historyText\n请以${name}的身份，直接针对用户最后一句话自然地回复，不要重复历史内容。"
+        val localPrompt = buildString {
+            append(historyText).append('\n')
+            if (askHint.isNotBlank()) append(askHint).append('\n')
+            append("请以${name}的身份，直接针对用户最后一句话自然地回复，不要重复历史内容。")
+        }
         // 临时诊断：查清模型输出异常的原因后删除这一行
         ChatDebugLog.log("[LOCAL-PROMPT] system=\n$systemPrompt\n---user=\n$localPrompt")
         // 小模型偶尔直接输出结束符，或只吐引号；清洗后为空就重试一次，避免用户看到"不说话"
@@ -681,14 +702,15 @@ class ChatViewModel(
         // 乐观存储：用户消息立即存库显示，不等AI回复。
         // [H1 FIX] 改为 suspend 等待入库完成后再入队：原异步入库与消费者 doSendMessage
         // 存在竞态——消费者可能在用户消息尚未写库时即读取历史，导致 AI 看不到刚发的消息。
-        // 现在用 applicationApiScope 串行执行"存库→入队"，保证顺序，且不阻塞 UI 线程。
+        // 现在用 chatBackgroundScope（应用级）串行执行"存库→入队"，保证顺序，且不阻塞 UI 线程。
         val userMessage = ChatMessage(
             companionId = companionId,
             content = content,
             isFromUser = true,
             timestamp = System.currentTimeMillis()
         )
-        applicationApiScope.launch(Dispatchers.IO) {
+        // 存库+入队放在应用级作用域：发完马上退出聊天页，这条消息也不会丢在半路。
+        chatBackgroundScope.launch(Dispatchers.IO + _appExceptionHandler) {
             chatRepository.sendMessage(userMessage)
 
             // 按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），这条消息不入队
@@ -701,8 +723,11 @@ class ChatViewModel(
             ChatDebugLog.log("[ChatVM] trySend result=$result, queueDepth=${_queueDepth.value}")
             if (result.isSuccess) {
                 _queueDepth.value += 1
+            } else if (result.isClosed) {
+                // 极端情况：刚发完就退出了聊天页，这一页的队列已经关闭。消息已存进聊天记录，回来后可以再发一次。
+                ChatDebugLog.log("[ChatVM] trySend skipped: queue closed (left the chat page right after sending)")
             } else {
-                android.widget.Toast.makeText(getApplication(), "→ 入队失败: ${result.exceptionOrNull()?.message ?: "closed"}", android.widget.Toast.LENGTH_SHORT).show()
+                showToast("→ 入队失败: ${result.exceptionOrNull()?.message ?: "closed"}")
                 _events.tryEmit(ChatUiEvent.Error("消息队列已满，请稍后再试"))
                 SecureLog.w("ChatViewModel", "Message queue full, dropped: ${content.take(20)}...")
             }
@@ -717,6 +742,12 @@ class ChatViewModel(
      * @param batch 当前批次的所有消息（按时间顺序，最早在前）
      */
     private suspend fun doSendMessage(batch: List<String>) {
+        // 同一个角色的回复一次只做一条（包括退出聊天页再进入后新建的 ViewModel 的流水线）：
+        // 上一条回复生成并存库之后，下一条才开始取历史，这样它一定能看到上一条回复。
+        ChatReplyRegistry.lockOf(companionId).withLock { doSendMessageLocked(batch) }
+    }
+
+    private suspend fun doSendMessageLocked(batch: List<String>) {
         val content = if (batch.size == 1) batch[0] else batch.joinToString("\n")
         ChatDebugLog.log("[ChatVM] doSendMessage ENTER, batchSize=${batch.size}, mergedContent='${content.take(50)}', apis=${_availableApis.value.size}")
 
@@ -724,7 +755,7 @@ class ChatViewModel(
         // 不能生成就弹提示条（用户消息已在 sendMessage 中乐观存库显示），不存进聊天记录
         blockedHint()?.let { hint ->
             _events.tryEmit(ChatUiEvent.Error(hint))
-            return@doSendMessage
+            return@doSendMessageLocked
         }
 
         // 本地模式：摘要排队中就先等它做完（超时或失败会放行，不会卡住聊天）；云端摘要在后台并行，不等
@@ -766,7 +797,7 @@ class ChatViewModel(
             // 如果在这里重新抛出 CancellationException，会导致整个消息消费者协程退出，
             // 后续所有消息只被乐观存库但永远不会触发 AI 回复。
             ChatDebugLog.log("[ChatVM] AI job cancelled (superseded by newer batch), returning to consumer")
-            return@doSendMessage
+            return@doSendMessageLocked
         }
     }
     /**
@@ -796,9 +827,7 @@ class ChatViewModel(
                     timestamp = System.currentTimeMillis()
                 )
                 chatRepository.sendMessage(errorMessage)
-                // [P4 FIX] return@launch 在 try 内，但 Kotlin finally 保证会执行（含带标签 return）。
-                // exitLoading() 已加 coerceAtLeast(0) 兜底，双重调用安全。保留手动调用作为防御。
-                exitLoading()
+                // return@launch 之后 finally 照样会执行 exitLoading()，这里不再手动调用（要恰好配对一次）
                 return@launch
             }
 
@@ -821,8 +850,7 @@ class ChatViewModel(
             ChatDebugLog.log("[ChatVM] startAiResponse: AI response received, length=${aiContent.length}, startsWithToast=${aiContent.startsWith("[TOAST]")}")
             if (aiContent.startsWith("[TOAST]")) {
                 _events.tryEmit(ChatUiEvent.Error(aiContent.removePrefix("[TOAST]")))
-                // [P4 FIX] 同上：finally 会执行 exitLoading()，手动调用+兜底使双重调用安全。
-                exitLoading()
+                // 同上：finally 会执行 exitLoading()
                 return@launch
             }
 
@@ -861,7 +889,7 @@ class ChatViewModel(
             }
             SecureLog.e("ChatViewModel", "AI response failed", e)
         } finally {
-            ChatDebugLog.log("[ChatVM] startAiResponse FINALLY: exitLoading, activeRequests=${_activeRequests.get()}")
+            ChatDebugLog.log("[ChatVM] startAiResponse FINALLY: exitLoading")
             exitLoading()
         }
     }
@@ -1228,17 +1256,17 @@ class ChatViewModel(
         super.onCleared()
         // 离开聊天后别让语音继续在后台播
         com.lianyu.ai.uicommon.component.VoicePlayer.stop()
-        // 关闭消息队列，让消费者协程退出等待
+        // 只关闭消息队列，不取消消费者：消费者跑在应用级作用域，
+        // 会把队列里已经发出、还没回复的消息处理完再自己结束，退出聊天页不会丢回复。
         messageQueue.close()
-        // 取消 applicationApiScope：停止当前 ViewModel 的消费者协程、内容预热等 UI 相关任务。
-        // [P0 FIX] 不要取消 turnState.sendMessageJob：AI 请求已迁移到 chatBackgroundScope（应用级作用域），
-        // 退出聊天页面后应继续运行并写入数据库，重新进入聊天时即可看到回复。
+        // applicationApiScope 只剩"离开就该停"的事（追问、试听等），这里取消。
+        // 不要取消 turnState.sendMessageJob：AI 请求在 chatBackgroundScope（应用级作用域），
+        // 退出聊天页面后继续运行并写入数据库，重新进入聊天时即可看到回复。
         applicationApiScope.cancel()
         
         avatarUnsubscribe?.invoke()
         avatarUnsubscribe = null
         chatTypingState.stopTyping()
-        _activeRequests.set(0)
         _isLoading.value = false
         _isRegenerating.value = false
         _reasoningText.value = ""
