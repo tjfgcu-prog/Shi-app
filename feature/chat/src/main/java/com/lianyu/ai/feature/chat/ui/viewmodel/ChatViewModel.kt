@@ -24,6 +24,7 @@ import com.lianyu.ai.database.repository.CompanionRepository
 import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.feature.chat.data.ChatContextResolver
 import com.lianyu.ai.feature.chat.R
+import com.lianyu.ai.feature.chat.reply.ReplyQueue
 import com.lianyu.ai.feature.chat.voice.ChatTtsController
 import com.lianyu.ai.feature.chat.voice.VoiceSynthQueue
 import com.lianyu.ai.feature.chat.voice.VoiceSynthState
@@ -75,7 +76,6 @@ import kotlinx.coroutines.launch
 
 
 
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 
 // ViewModel 实例级作用域，用于 API 调用等需要跨越 UI 生命周期的操作
@@ -90,7 +90,7 @@ class ChatViewModel(
     private val companionId: Long
 ) : AndroidViewModel(application) {
 
-    // 实例级作用域，用于 API 调用等需要跨越 UI 生命周期的操作
+    // 实例级作用域，只给跟页面绑定的任务用（如聊天详情页的试听）；回复相关的都在进程级的 ReplyQueue 里
     private val _appExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         ChatDebugLog.log("[ChatVM] applicationApiScope UNCAUGHT: ${throwable.javaClass.simpleName}: ${throwable.message}")
         SecureLog.e("ChatViewModel", "applicationApiScope uncaught exception", throwable)
@@ -209,42 +209,24 @@ class ChatViewModel(
     private val _companionData = MutableStateFlow<CompanionEntity?>(null)
     val companionData: StateFlow<CompanionEntity?> = _companionData.asStateFlow()
 
-    private val _isLoading = MutableStateFlow(false)
-    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-    private val _activeRequests = java.util.concurrent.atomic.AtomicInteger(0)
-
-    private fun enterLoading() {
-        if (_activeRequests.incrementAndGet() == 1) {
-            _isLoading.value = true
-            chatTypingState.startTyping()
-        }
-    }
-
-    private fun exitLoading() {
-        // [P1 REVIEW FIX] decrementAndGet 可能返回负值（finally + 手动 exitLoading 双重调用）。
-        // 用 coerceAtLeast(0) 兜底，避免计数器变负导致 enterLoading 的 ==1 永不成立、loading 永久失效。
-        if (_activeRequests.decrementAndGet().coerceAtLeast(0) == 0) {
-            _isLoading.value = false
-            chatTypingState.stopTyping()
-        }
-    }
-
-    private val _isRegenerating = MutableStateFlow(false)
-    val isRegenerating: StateFlow<Boolean> = _isRegenerating.asStateFlow()
+    // 回复状态（正在输入 / 整理摘要 / 重新生成 / 忙）住在进程级的 ReplyQueue 里：
+    // 退出再进聊天页时，新页面一订阅就恢复，不会因为页面销毁而丢。
+    val replyState: StateFlow<ReplyQueue.LaneState> = ReplyQueue.state(companionId)
 
     // 本地模式：上一轮触发的摘要还没做完时，这条消息要先等它，期间聊天里显示「正在整理摘要…」
-    private val _isSummarizing = MutableStateFlow(false)
-    val isSummarizing: StateFlow<Boolean> = _isSummarizing.asStateFlow()
-
     private suspend fun awaitLocalSummary() {
         if (!summaryProvider.localSummaryBusy.value) return
-        _isSummarizing.value = true
+        ReplyQueue.setSummarizing(companionId, true)
         try {
             summaryProvider.awaitLocalSummaryIdle()
         } finally {
-            _isSummarizing.value = false
+            ReplyQueue.setSummarizing(companionId, false)
         }
     }
+
+    /** 取角色资料。刚进聊天页、资料还没加载完时直接查库，免得队列里等着的回合撞上"还没加载"。 */
+    private suspend fun currentCompanion(): CompanionEntity? =
+        _companionData.value ?: companionRepository.getCompanionById(companionId)
 
     private val _reasoningText = MutableStateFlow("")
     val reasoningText: StateFlow<String> = _reasoningText.asStateFlow()
@@ -260,135 +242,17 @@ class ChatViewModel(
 
     
 
-    // Typing indicator state for this chat
+    // 打字机效果的流式文字（目前没有写入方，始终为空；聊天页按它是否为空决定要不要跟着滚动）
     private val chatTypingState = ChatTypingState()
-    val isTyping: StateFlow<Boolean> = chatTypingState.isTyping
     val typingText: StateFlow<String> = chatTypingState.typingText
 
     private val turnState = ChatTurnState()
-
-    // 背压: Channel 容量上限 = 100，满时拒绝新消息（不排队，不阻塞）
-    private val messageQueue = Channel<String>(capacity = 100)
-    private val _queueDepth = MutableStateFlow(0)
-    
-
-    
-
-    
 
     init {
         loadCompanionData()
         loadAvailableApis()
         observeMessages()
         loadUserProfile()
-        startMessageConsumer()
-    }
-
-// [P0 FIX] 批量合并窗口：用户快速连发的多条消息在窗口期内合并为一批
-// [L4 FIX] 引用 TimeoutBudgets 集中常量：原为文件顶层硬编码 2500L
-// 窗口时长2.5秒：平衡"响应速度"和"合并更多消息"
-// 窗口内轮询间隔：100ms，避免CPU忙等待
-// 单批次最大消息数：防止恶意/异常连续发送导致token溢出
-
-    private fun startMessageConsumer() {
-        ChatDebugLog.log("[ChatVM] startMessageConsumer called, companionId=$companionId")
-        applicationApiScope.launch {
-            ChatDebugLog.log("[ChatVM] consumer coroutine STARTED (batch-merge mode)")
-            try {
-                val batch = mutableListOf<String>()
-
-                while (true) {
-                    // 阻塞等待第一条消息（无消息时挂起，不占CPU）
-                    val first = messageQueue.receiveCatching()
-                    if (first.isClosed) {
-                        ChatDebugLog.log("[ChatVM] consumer: channel closed, exiting")
-                        break
-                    }
-                    if (first.exceptionOrNull() != null) continue
-
-                    batch.add(first.getOrThrow())
-                    _queueDepth.value = maxOf(0, _queueDepth.value - 1)
-                    ChatDebugLog.log("[ChatVM] consumer received first msg of batch: '${batch.last().take(30)}'")
-
-                    // ── 批量合并窗口 ──
-                    // 在窗口期内持续收集新消息（不阻塞AI处理，只收集入队消息）
-                    val windowStart = System.currentTimeMillis()
-                    while (System.currentTimeMillis() - windowStart < TimeoutBudgets.CHAT_VM_BATCH_WINDOW_MS) {
-                        val next = messageQueue.tryReceive()
-                        if (next.isClosed) {
-                            ChatDebugLog.log("[ChatVM] consumer: channel closed during batch window")
-                            break
-                        }
-                        if (next.isFailure) {
-                            delay(ChatConstants.MESSAGE_BATCH_POLL_INTERVAL_MS)
-                            continue
-                        }
-                        batch.add(next.getOrThrow())
-                        _queueDepth.value = maxOf(0, _queueDepth.value - 1)
-                        ChatDebugLog.log("[ChatVM] consumer collected into batch (${batch.size} total): '${batch.last().take(30)}'")
-                    }
-
-                    // 窗口结束后再排空一次残余（边界情况：delay期间刚好到达的消息）
-                    while (true) {
-                        val extra = messageQueue.tryReceive()
-                        if (extra.isClosed || extra.isFailure) break
-                        batch.add(extra.getOrThrow())
-                        _queueDepth.value = maxOf(0, _queueDepth.value - 1)
-                    }
-
-                    if (batch.isEmpty()) continue
-
-                    // [P0 FIX] 批次大小安全保护：超限时自动拆分（不丢弃任何消息）
-                    // 单批次最多10条消息，超出部分作为下一批次处理
-                    val batches = if (batch.size <= ChatConstants.MESSAGE_BATCH_MAX_SIZE) {
-                        listOf(batch.toList())
-                    } else {
-                        ChatDebugLog.log("[ChatVM] Batch overflow: ${batch.size} > ${ChatConstants.MESSAGE_BATCH_MAX_SIZE}, splitting into chunks")
-                        batch.chunked(ChatConstants.MESSAGE_BATCH_MAX_SIZE)
-                    }
-
-                    for ((batchIndex, subBatch) in batches.withIndex()) {
-                        // 第一个子批次开始时，取消上一批次的未完成AI请求
-                        if (batchIndex == 0) {
-                            val previousJob = turnState.sendMessageJob
-                            if (previousJob != null && previousJob.isActive) {
-                                ChatDebugLog.log("[ChatVM] Cancelling previous batch AI job before new batch")
-                                previousJob.cancel("New message batch started, cancelling stale batch")
-                            }
-                        } else {
-                            // 拆分后的子批次之间短暂间隔，避免API限流
-                            delay(300L)
-                            // 取消上一子批次的未完成请求
-                            val prevSubJob = turnState.sendMessageJob
-                            if (prevSubJob?.isActive == true) {
-                                prevSubJob.cancel("New message batch started, cancelling stale batch")
-                            }
-                        }
-                        ChatDebugLog.log("[ChatVM] processing sub-batch ${batchIndex + 1}/${batches.size}: ${subBatch.size} messages")
-
-                        try {
-                            doSendMessage(batch = subBatch)
-                        } catch (e: Exception) {
-                            SecureLog.e("ChatViewModel", "doSendMessage failed for sub-batch ${batchIndex + 1}", e)
-                            _events.tryEmit(ChatUiEvent.Error("消息发送失败: ${e.message?.take(50) ?: "未知错误"}"))
-                        }
-                    }
-
-                    batch.clear()
-                }
-            } catch (e: CancellationException) {
-                ChatDebugLog.log("[ChatVM] consumer coroutine CANCELLED")
-                throw e
-            } catch (e: Exception) {
-                ChatDebugLog.log("[ChatVM] consumer coroutine CRASHED: ${e.javaClass.simpleName}: ${e.message}")
-                SecureLog.e("ChatViewModel", "Consumer crashed, restarting...", e)
-                // [M2 FIX] 加退避延迟：若为确定性崩溃（如 DB 损坏），立即重启会形成快速崩溃循环，
-                // 耗 CPU + 刷日志。对比 observeMessages 有 delay(500)，消费者同样需要退避。
-                delay(1000)
-                startMessageConsumer()
-            }
-            ChatDebugLog.log("[ChatVM] consumer coroutine ENDED (channel closed)")
-        }
     }
 
     private fun observeMessages() {
@@ -673,22 +537,22 @@ class ChatViewModel(
 
     /**
      * 发送消息（非流式模式）。
-     * 如果 AI 正在处理中，消息会排队等待，不丢弃。
+     * 用户消息先存库（立即显示），再交给进程级的 ReplyQueue 排队；
+     * AI 正在处理时消息会排在后面，不丢弃，退出聊天页也照样会被回复。
      */
     fun sendMessage(content: String) {
         ChatDebugLog.log("[ChatVM] sendMessage called, content='${content.take(30)}', apis=${_availableApis.value.size}")
 
         // 乐观存储：用户消息立即存库显示，不等AI回复。
-        // [H1 FIX] 改为 suspend 等待入库完成后再入队：原异步入库与消费者 doSendMessage
-        // 存在竞态——消费者可能在用户消息尚未写库时即读取历史，导致 AI 看不到刚发的消息。
-        // 现在用 applicationApiScope 串行执行"存库→入队"，保证顺序，且不阻塞 UI 线程。
+        // [H1 FIX] 先等入库完成再入队：否则队列可能在用户消息尚未写库时就读取历史，AI 看不到刚发的消息。
+        // 运行在应用级作用域：发完马上退出聊天页，存库和入队也会完成。
         val userMessage = ChatMessage(
             companionId = companionId,
             content = content,
             isFromUser = true,
             timestamp = System.currentTimeMillis()
         )
-        applicationApiScope.launch(Dispatchers.IO) {
+        chatBackgroundScope.launch(Dispatchers.IO) {
             chatRepository.sendMessage(userMessage)
 
             // 按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），这条消息不入队
@@ -697,12 +561,8 @@ class ChatViewModel(
                 _events.tryEmit(ChatUiEvent.Error(hint))
                 return@launch
             }
-            val result = messageQueue.trySend(content)
-            ChatDebugLog.log("[ChatVM] trySend result=$result, queueDepth=${_queueDepth.value}")
-            if (result.isSuccess) {
-                _queueDepth.value += 1
-            } else {
-                android.widget.Toast.makeText(getApplication(), "→ 入队失败: ${result.exceptionOrNull()?.message ?: "closed"}", android.widget.Toast.LENGTH_SHORT).show()
+            if (!ReplyQueue.submitText(companionId, content)) {
+                android.widget.Toast.makeText(getApplication(), "→ 入队失败: 队列已满", android.widget.Toast.LENGTH_SHORT).show()
                 _events.tryEmit(ChatUiEvent.Error("消息队列已满，请稍后再试"))
                 SecureLog.w("ChatViewModel", "Message queue full, dropped: ${content.take(20)}...")
             }
@@ -711,7 +571,7 @@ class ChatViewModel(
 
     /**
      * 处理一批消息（批量合并模式）。
-     * 窗口期内（2.5秒）的多条消息合并为一次AI调用，不丢弃任何消息。
+     * 窗口期内（2.5秒）的多条消息由 ReplyQueue 合并成一批，这里合并为一次AI调用，不丢弃任何消息。
      * AI会看到所有消息内容并像真人一样综合/逐一回复。
      *
      * @param batch 当前批次的所有消息（按时间顺序，最早在前）
@@ -730,8 +590,6 @@ class ChatViewModel(
         // 本地模式：摘要排队中就先等它做完（超时或失败会放行，不会卡住聊天）；云端摘要在后台并行，不等
         if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
 
-        // cancel已由消费者端统一处理（新批次开始时取消旧批次的AI Job），此处不再重复cancel
-
         turnState.reset()
         // [P1 FIX] 使用用户设置的上下文条数，不再写死 50；同时走 contextResolver 的缓存减少重复解密
         val fetchedHistory = contextResolver.getHistoryForAi(companionId)
@@ -749,25 +607,14 @@ class ChatViewModel(
 
         val chatSettings = chatDetailSettingsStore.getSettings(companionId)
         ChatDebugLog.log("[ChatVM] doSendMessage: starting AI response, historySize=${fetchedHistory.size}, stickerProb=${chatSettings.stickerProbability}")
-        // [P0 FIX] AI 请求运行在应用级作用域，避免退出聊天页面后因 ViewModel 销毁而取消。
-        turnState.sendMessageJob = chatBackgroundScope.startAiResponse(
+        // 本回合在 ReplyQueue 的协程里直接跑完（队列保证同一角色一次只处理一个回合）
+        runAiResponse(
             history = fetchedHistory,
             stickerProbability = chatSettings.stickerProbability,
             userContentForSummary = content,  // 批量合并后的完整内容用于记录摘要
             batchMessageCount = batch.size   // 告诉AI这是批量消息（用于prompt优化）
         )
-        ChatDebugLog.log("[ChatVM] doSendMessage: AI job started, isActive=${turnState.sendMessageJob?.isActive}, joining...")
-        // 串行等待当前批次AI回复完成（超时15s）
-        try {
-            turnState.sendMessageJob?.join()
-            ChatDebugLog.log("[ChatVM] doSendMessage: AI job completed normally")
-        } catch (e: CancellationException) {
-            // [P0 FIX] 批量替换是预期行为：新批次开始时会取消旧批次。
-            // 如果在这里重新抛出 CancellationException，会导致整个消息消费者协程退出，
-            // 后续所有消息只被乐观存库但永远不会触发 AI 回复。
-            ChatDebugLog.log("[ChatVM] AI job cancelled (superseded by newer batch), returning to consumer")
-            return@doSendMessage
-        }
+        ChatDebugLog.log("[ChatVM] doSendMessage: AI response finished")
     }
     /**
      * 公共 AI 响应流程：调用 AI → finalizeResponse → 错误处理
@@ -776,19 +623,19 @@ class ChatViewModel(
      * @param userContentForSummary 用于记录摘要的用户内容
      * @param batchMessageCount 批量消息数量（>1表示多条消息合并处理）
      */
-    private fun CoroutineScope.startAiResponse(
+    private suspend fun runAiResponse(
         history: List<ChatMessage>,
         stickerProbability: Int,
         userContentForSummary: String,
         batchMessageCount: Int = 1
-    ) = launch {
-        ChatDebugLog.log("[ChatVM] startAiResponse LAUNCHED, companionId=$companionId, batchMsgCount=$batchMessageCount")
-        enterLoading()
+    ) {
+        ChatDebugLog.log("[ChatVM] runAiResponse START, companionId=$companionId, batchMsgCount=$batchMessageCount")
+        ReplyQueue.setTyping(companionId, true)
         try {
-            val companion = _companionData.value
+            val companion = currentCompanion()
             if (companion == null) {
                 SecureLog.e("ChatViewModel", "Companion data not loaded yet for id=$companionId")
-                ChatDebugLog.log("[ChatVM] startAiResponse: companion is NULL, storing placeholder")
+                ChatDebugLog.log("[ChatVM] runAiResponse: companion is NULL, storing placeholder")
                 val errorMessage = ChatMessage(
                     companionId = companionId,
                     content = "系统正在加载伴侣信息，请稍后再试",
@@ -796,13 +643,10 @@ class ChatViewModel(
                     timestamp = System.currentTimeMillis()
                 )
                 chatRepository.sendMessage(errorMessage)
-                // [P4 FIX] return@launch 在 try 内，但 Kotlin finally 保证会执行（含带标签 return）。
-                // exitLoading() 已加 coerceAtLeast(0) 兜底，双重调用安全。保留手动调用作为防御。
-                exitLoading()
-                return@launch
+                return
             }
 
-            ChatDebugLog.log("[ChatVM] startAiResponse: companion loaded, calling AI service...")
+            ChatDebugLog.log("[ChatVM] runAiResponse: companion loaded, calling AI service...")
             // 严格跟随全局模式：本地模式只走本地模型，云端模式只走云端 API，互不回退
             val localMode = appSettingsStore.getAiModeLocal()
             val aiResponse = if (localMode) {
@@ -818,12 +662,10 @@ class ChatViewModel(
             }
 
             val aiContent = aiResponse.content
-            ChatDebugLog.log("[ChatVM] startAiResponse: AI response received, length=${aiContent.length}, startsWithToast=${aiContent.startsWith("[TOAST]")}")
+            ChatDebugLog.log("[ChatVM] runAiResponse: AI response received, length=${aiContent.length}, startsWithToast=${aiContent.startsWith("[TOAST]")}")
             if (aiContent.startsWith("[TOAST]")) {
                 _events.tryEmit(ChatUiEvent.Error(aiContent.removePrefix("[TOAST]")))
-                // [P4 FIX] 同上：finally 会执行 exitLoading()，手动调用+兜底使双重调用安全。
-                exitLoading()
-                return@launch
+                return
             }
 
             responseFinalizer.finalizeResponse(
@@ -835,25 +677,12 @@ class ChatViewModel(
                 stickersEnabled = !localMode  // 本地模式不发表情包
             )
         } catch (e: CancellationException) {
-            SecureLog.e("ChatViewModel", "API call cancelled", e)
-            ChatDebugLog.log("[ChatVM] startAiResponse CANCELLED: reason='${e.message}'")
-            // [FIX] 所有取消都给用户反馈，不再静默
-            // 即使是"正常批量替换"，新批次的回复可能也会失败，用户需要知道当前请求被取消了
-            val cancelReason = e.message ?: ""
-            val isExpectedSupersede = cancelReason.contains("batch started") ||
-                                      cancelReason.contains("Image message") ||
-                                      cancelReason.contains("stale")
-            if (!isExpectedSupersede) {
-                // 非预期的取消——可能是网络超时或系统级中断
-                ChatDebugLog.log("[ChatVM] UNEXPECTED cancellation: $cancelReason")
-                _events.tryEmit(ChatUiEvent.Error("回复被打断，请重试"))
-            } else {
-                // 预期的取消（新批次替换）——新回复马上到来，不存占位消息
-                ChatDebugLog.log("[ChatVM] Expected cancellation (batch superseded): $cancelReason")
-            }
+            // 回合不再被新消息取消（新消息排在后面），能走到这里只有应用级作用域被取消
+            ChatDebugLog.log("[ChatVM] runAiResponse CANCELLED: reason='${e.message}'")
+            throw e
         } catch (e: Exception) {
             val rawMessage = e.message ?: "发送失败"
-            ChatDebugLog.log("[ChatVM] startAiResponse EXCEPTION: ${e.javaClass.simpleName}: $rawMessage")
+            ChatDebugLog.log("[ChatVM] runAiResponse EXCEPTION: ${e.javaClass.simpleName}: $rawMessage")
             if (rawMessage.startsWith("[TOAST]")) {
                 _events.tryEmit(ChatUiEvent.Error(rawMessage.removePrefix("[TOAST]")))
             } else {
@@ -861,8 +690,8 @@ class ChatViewModel(
             }
             SecureLog.e("ChatViewModel", "AI response failed", e)
         } finally {
-            ChatDebugLog.log("[ChatVM] startAiResponse FINALLY: exitLoading, activeRequests=${_activeRequests.get()}")
-            exitLoading()
+            ChatDebugLog.log("[ChatVM] runAiResponse FINALLY")
+            ReplyQueue.setTyping(companionId, false)
         }
     }
 
@@ -876,7 +705,6 @@ class ChatViewModel(
         appSettingsStore = appSettingsStore,
         contextResolver = contextResolver,
         aiService = aiService,
-        applicationApiScope = applicationApiScope,
         reasoningText = _reasoningText,
         isReasoning = _isReasoning,
         turnState = turnState,
@@ -915,67 +743,67 @@ class ChatViewModel(
     }
 
     /**
-     * 重新生成指定AI消息的回复
+     * 重新生成指定AI消息的回复。
      *
-     * [P0 FIX] regenerate是用户主动触发的操作，cancel+replace语义正确：
-     * 用户点击"重新生成"时，期望取消当前处理并立即重新生成。
-     * 这会中断队列消费者的.join()等待（抛CancellationException），消费者会继续处理下一条。
-     * 与自动发送新消息的场景不同，regenerate不需要走messageQueue（用户明确意图）。
+     * 交给进程级的 ReplyQueue 处理，退出聊天页后仍能完成。
+     * 文字生成期间（有回合在排队/合并窗口/生成/发送，或追问在生成）不能重新生成：
+     * 界面上"重新生成"此时是灰的，这里再挡一次（submitRegenerate 在队列忙时直接返回 false）。
      */
     fun regenerateMessage(targetMessage: ChatMessage) {
-        turnState.sendMessageJob?.cancel()
-        // [P0 FIX] 重新生成也运行在应用级作用域，退出聊天后仍能完成。
-        turnState.sendMessageJob = chatBackgroundScope.launch {
-            turnState.reset()
-            // 先按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），原消息保持不动
-            val hint = blockedHint()
-            if (hint != null) {
-                _events.tryEmit(ChatUiEvent.Error(hint))
-                return@launch
-            }
-            // 本地模式：摘要排队中就先等它做完（超时或失败会放行）
-            if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
-            _isRegenerating.value = true
-            try {
-                VoiceSynthQueue.discard(targetMessage.id)
-                chatRepository.deleteMessage(targetMessage)
-                // [P1 FIX] 重生成使用用户设置的上下文条数，不再写死 100
-                val allMessages = contextResolver.getHistoryForAi(companionId)
-                val companion = _companionData.value
-                    ?: throw IllegalStateException("Companion data is null")
-                val settings = chatDetailSettingsStore.getSettings(companionId)
-                // 重新生成同样严格跟随全局模式
-                val localMode = appSettingsStore.getAiModeLocal()
-                val aiResponse = if (localMode) {
-                    AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                        generateWithLocalModel(companion)
-                    } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
-                } else {
-                    withTimeoutOrNull(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
-                        aiService.sendMessage(companion.toAiCompanionInfo(), allMessages.toAiChatMessages(), settings.stickerProbability)
-                    } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
-                }
-                if (aiResponse.content.startsWith("[TOAST]")) {
-                    _events.tryEmit(ChatUiEvent.Error(aiResponse.content.removePrefix("[TOAST]")))
-                    return@launch
-                }
-
-                responseFinalizer.finalizeResponse(
-                    aiContent = aiResponse.content,
-                    reasoning = aiResponse.reasoningContent,
-                    userContentForSummary = null,
-                    logMessage = "重新生成回复: 删除id=${targetMessage.id}",
-                    stickersEnabled = !localMode  // 本地模式不发表情包
-                )
-            } catch (e: Exception) {
-                SecureLog.e("ChatViewModel", "regenerateMessage failed", e)
-            } finally {
-                _isRegenerating.value = false
-            }
-        }
+        ReplyQueue.submitRegenerate(companionId, targetMessage)
     }
 
-    
+    /** 重新生成的实际流程，由 ReplyQueue 在轮到它时调用。 */
+    private suspend fun runRegenerate(targetMessage: ChatMessage) {
+        turnState.reset()
+        // 先按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），原消息保持不动
+        val hint = blockedHint()
+        if (hint != null) {
+            _events.tryEmit(ChatUiEvent.Error(hint))
+            return
+        }
+        // 本地模式：摘要排队中就先等它做完（超时或失败会放行）
+        if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
+        ReplyQueue.setRegenerating(companionId, true)
+        try {
+            VoiceSynthQueue.discard(targetMessage.id)
+            chatRepository.deleteMessage(targetMessage)
+            // [P1 FIX] 重生成使用用户设置的上下文条数，不再写死 100
+            val allMessages = contextResolver.getHistoryForAi(companionId)
+            val companion = currentCompanion()
+                ?: throw IllegalStateException("Companion data is null")
+            val settings = chatDetailSettingsStore.getSettings(companionId)
+            // 重新生成同样严格跟随全局模式
+            val localMode = appSettingsStore.getAiModeLocal()
+            val aiResponse = if (localMode) {
+                AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
+                    generateWithLocalModel(companion)
+                } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
+            } else {
+                withTimeoutOrNull(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
+                    aiService.sendMessage(companion.toAiCompanionInfo(), allMessages.toAiChatMessages(), settings.stickerProbability)
+                } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
+            }
+            if (aiResponse.content.startsWith("[TOAST]")) {
+                _events.tryEmit(ChatUiEvent.Error(aiResponse.content.removePrefix("[TOAST]")))
+                return
+            }
+
+            responseFinalizer.finalizeResponse(
+                aiContent = aiResponse.content,
+                reasoning = aiResponse.reasoningContent,
+                userContentForSummary = null,
+                logMessage = "重新生成回复: 删除id=${targetMessage.id}",
+                stickersEnabled = !localMode  // 本地模式不发表情包
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SecureLog.e("ChatViewModel", "regenerateMessage failed", e)
+        } finally {
+            ReplyQueue.setRegenerating(companionId, false)
+        }
+    }
 
     private fun showToast(message: String) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -1094,110 +922,105 @@ class ChatViewModel(
      * 发送表情包消息
      * 使用 fileName 存储以便后续查找显示
      *
-     * [P0 FIX] 统一走 messageQueue：无论AI是否在处理中，表情包都通过队列串行处理。
-     * 移除了 _isLoading 判断的else分支（原分支直接启动AI Job绕过队列，造成并发竞态）。
-     * 队列排空机制确保快速连发时只处理最新一条，不会产生冗余AI调用。
+     * [P0 FIX] 统一走 ReplyQueue：无论AI是否在处理中，表情包都通过队列串行处理。
+     * 快速连发的消息会在合并窗口里合成一批，不会产生冗余AI调用。
      */
     fun sendSticker(sticker: StickerInfo) {
         val stickerId = sticker.description
             ?: sticker.fileName?.removePrefix("sticker_")?.removeSuffix(".png")?.takeIf { it.isNotBlank() }
             ?: sticker.name
-        // [P0 FIX] 始终通过 sendMessage → messageQueue → doSendMessage 的完整流水线
-        // 这保证了：安全检查、串行化、队列排空、旧请求取消 等机制全部生效
+        // [P0 FIX] 始终通过 sendMessage → ReplyQueue → doSendMessage 的完整流水线
+        // 这保证了：安全检查、串行化、合并窗口 等机制全部生效
         sendMessage("[$stickerId]")
     }
 
 
 
     /**
-     * 发送图片消息并调用视觉AI模型进行识别
+     * 发送图片消息并调用视觉AI模型进行识别。
      *
-     * [P0 FIX] 图片消息现在会取消正在进行的文本AI请求（如果有的话），
-     * 避免视觉Job与队列中的文本Job并发执行导致上下文混乱和回复错乱。
-     * 视觉处理独立于messageQueue（因为需要特殊参数），但通过cancel保证互斥。
+     * 图片消息先存库（立即显示），再交给进程级的 ReplyQueue 排队：
+     * 前面还有回复在处理就排在后面，不再打断它；退出聊天页也会完成。
      */
     fun sendImageMessage(imagePath: String) {
         ChatDebugLog.log("[VISION] sendImageMessage CALLED, imagePath=$imagePath")
         SecureLog.i("VISION", "========== sendImageMessage CALLED ==========")
         SecureLog.i("VISION", "imagePath=$imagePath")
-        // [P0 FIX] 取消正在进行的AI请求（可能是队列消费者正在处理的文本消息）
-        // 这确保视觉请求不会与过时的文本回复并发，避免"答非所问"
-        val previousJob = turnState.sendMessageJob
-        if (previousJob != null && previousJob.isActive) {
-            ChatDebugLog.log("[VISION] Cancelling previous AI job before vision processing")
-            SecureLog.i("VISION", "Cancelling previous AI job before vision processing")
-            previousJob.cancel("Image message sent, cancelling previous AI request")
-        }
-        turnState.reset()
-        // [P0 FIX] 视觉请求运行在应用级作用域，退出聊天后仍能完成。
-        turnState.sendMessageJob = chatBackgroundScope.launch {
-            try {
-                ChatDebugLog.log("[VISION] sendImageMessage: Starting coroutine, path=$imagePath")
-                SecureLog.i("VISION", "sendImageMessage: Starting coroutine, path=$imagePath")
-                enterLoading()
-
-                val userMessage = ChatMessage(
-                    companionId = companionId,
-                    content = imagePath,
-                    isFromUser = true,
-                    timestamp = System.currentTimeMillis(),
-                    type = MessageType.IMAGE,
-                    linkString = imagePath
-                )
-                chatRepository.sendMessage(userMessage)
-                SecureLog.d("ChatViewModel", "Image message sent, path=$imagePath")
-                
-
-                // [P1 FIX] 图片理解使用用户设置的上下文条数，不再写死 50
-                val history = contextResolver.getHistoryForAi(companionId)
-                val companion = _companionData.value
-                ChatDebugLog.log("[VISION] companion loaded? ${companion != null}")
-
-                if (companion != null) {
-                    val settings = chatDetailSettingsStore.getSettings(companionId)
-                    ChatDebugLog.log("[VISION] calling aiService.sendMessageWithImage, timeout=${TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS}ms")
-                    val aiResponse = withTimeoutOrNull(TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS) {
-                        aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, settings.stickerProbability)
-                    } ?: run {
-                        ChatDebugLog.log("[VISION] TIMEOUT - sendMessageWithImage returned null after ${TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS}ms")
-                        throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
-                    }
-                    ChatDebugLog.log("[VISION] aiResponse received, length=${aiResponse.content.length}, content=${aiResponse.content}")
-
-                    // Handle [TOAST] prefix — show as toast, don't store as chat message
-                    val aiContent = aiResponse.content
-                    if (aiContent.startsWith("[TOAST]")) {
-                        val toastMsg = aiContent.removePrefix("[TOAST]")
-                        ChatDebugLog.log("[VISION] TOAST branch hit, tryEmit result=${_events.tryEmit(ChatUiEvent.Error(toastMsg))}")
-                        SecureLog.w("ChatViewModel", "AI image response is a toast: $toastMsg")
-                    } else {
-                        ChatDebugLog.log("[VISION] normal reply branch, calling finalizeResponse")
-                        responseFinalizer.finalizeResponse(
-                            aiContent = aiContent,
-                            reasoning = aiResponse.reasoningContent,
-                            userContentForSummary = "[图片]",
-                            logMessage = "AI image response received"
-                        )
-                        ChatDebugLog.log("[VISION] finalizeResponse returned")
-                    }
-                } else {
-                    ChatDebugLog.log("[VISION] SKIPPED - companion is null, no AI call made!")
-                }
-            } catch (e: CancellationException) {
-                SecureLog.e("ChatViewModel", "Image API call cancelled", e)
-            } catch (e: Exception) {
-                ChatDebugLog.log("[VISION] EXCEPTION: ${e.javaClass.simpleName}: ${e.message}")
-                SecureLog.e("ChatViewModel", "sendImageMessage failed", e)
-                val rawMessage = e.message ?: "发送失败"
-                if (rawMessage.startsWith("[TOAST]")) {
-                    _events.tryEmit(ChatUiEvent.Error(rawMessage.removePrefix("[TOAST]")))
-                } else {
-                    _events.tryEmit(ChatUiEvent.Error(rawMessage))
-                    // 错误消息仅通过UI事件展示，不存库——避免污染AI历史上下文
-                }
-            } finally {
-                exitLoading()
+        chatBackgroundScope.launch(Dispatchers.IO) {
+            val userMessage = ChatMessage(
+                companionId = companionId,
+                content = imagePath,
+                isFromUser = true,
+                timestamp = System.currentTimeMillis(),
+                type = MessageType.IMAGE,
+                linkString = imagePath
+            )
+            chatRepository.sendMessage(userMessage)
+            SecureLog.d("ChatViewModel", "Image message sent, path=$imagePath")
+            if (!ReplyQueue.submitImage(companionId, imagePath)) {
+                _events.tryEmit(ChatUiEvent.Error("消息队列已满，请稍后再试"))
             }
+        }
+    }
+
+    /** 图片回复的实际流程（用户的图片消息已在库里），由 ReplyQueue 在轮到它时调用。 */
+    private suspend fun runImageReply(imagePath: String) {
+        turnState.reset()
+        ReplyQueue.setTyping(companionId, true)
+        try {
+            ChatDebugLog.log("[VISION] runImageReply: start, path=$imagePath")
+            SecureLog.i("VISION", "runImageReply: start, path=$imagePath")
+
+            // [P1 FIX] 图片理解使用用户设置的上下文条数，不再写死 50
+            val history = contextResolver.getHistoryForAi(companionId)
+            val companion = currentCompanion()
+            ChatDebugLog.log("[VISION] companion loaded? ${companion != null}")
+
+            if (companion != null) {
+                val settings = chatDetailSettingsStore.getSettings(companionId)
+                ChatDebugLog.log("[VISION] calling aiService.sendMessageWithImage, timeout=${TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS}ms")
+                val aiResponse = withTimeoutOrNull(TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS) {
+                    aiService.sendMessageWithImage(companion.toAiCompanionInfo(), history.toAiChatMessages(), imagePath, settings.stickerProbability)
+                } ?: run {
+                    ChatDebugLog.log("[VISION] TIMEOUT - sendMessageWithImage returned null after ${TimeoutBudgets.CHAT_VM_VISION_TIMEOUT_MS}ms")
+                    throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
+                }
+                ChatDebugLog.log("[VISION] aiResponse received, length=${aiResponse.content.length}, content=${aiResponse.content}")
+
+                // Handle [TOAST] prefix — show as toast, don't store as chat message
+                val aiContent = aiResponse.content
+                if (aiContent.startsWith("[TOAST]")) {
+                    val toastMsg = aiContent.removePrefix("[TOAST]")
+                    ChatDebugLog.log("[VISION] TOAST branch hit, tryEmit result=${_events.tryEmit(ChatUiEvent.Error(toastMsg))}")
+                    SecureLog.w("ChatViewModel", "AI image response is a toast: $toastMsg")
+                } else {
+                    ChatDebugLog.log("[VISION] normal reply branch, calling finalizeResponse")
+                    responseFinalizer.finalizeResponse(
+                        aiContent = aiContent,
+                        reasoning = aiResponse.reasoningContent,
+                        userContentForSummary = "[图片]",
+                        logMessage = "AI image response received"
+                    )
+                    ChatDebugLog.log("[VISION] finalizeResponse returned")
+                }
+            } else {
+                ChatDebugLog.log("[VISION] SKIPPED - companion is null, no AI call made!")
+            }
+        } catch (e: CancellationException) {
+            SecureLog.e("ChatViewModel", "Image API call cancelled", e)
+            throw e
+        } catch (e: Exception) {
+            ChatDebugLog.log("[VISION] EXCEPTION: ${e.javaClass.simpleName}: ${e.message}")
+            SecureLog.e("ChatViewModel", "sendImageMessage failed", e)
+            val rawMessage = e.message ?: "发送失败"
+            if (rawMessage.startsWith("[TOAST]")) {
+                _events.tryEmit(ChatUiEvent.Error(rawMessage.removePrefix("[TOAST]")))
+            } else {
+                _events.tryEmit(ChatUiEvent.Error(rawMessage))
+                // 错误消息仅通过UI事件展示，不存库——避免污染AI历史上下文
+            }
+        } finally {
+            ReplyQueue.setTyping(companionId, false)
         }
     }
 
@@ -1224,23 +1047,43 @@ class ChatViewModel(
      */
     
 
+    /**
+     * 交给 ReplyQueue 的"干活的人"：队列轮到这个角色的回合时调用。
+     * 这些代码在应用级的队列协程里跑，不随聊天页销毁；错误提示发到本页的 events（页面已销毁时没人看，和以前一样）。
+     */
+    private val replyWorker = object : ReplyQueue.Worker {
+        override suspend fun replyToText(batch: List<String>) {
+            try {
+                doSendMessage(batch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SecureLog.e("ChatViewModel", "doSendMessage failed", e)
+                _events.tryEmit(ChatUiEvent.Error("消息发送失败: ${e.message?.take(50) ?: "未知错误"}"))
+            }
+        }
+
+        override suspend fun replyToImage(imagePath: String) = runImageReply(imagePath)
+
+        override suspend fun regenerate(target: ChatMessage) = runRegenerate(target)
+    }
+
+    // 必须放在所有属性初始化之后：登记完队列就可能立刻拿它去处理等着的回合
+    init {
+        ReplyQueue.attach(companionId, replyWorker)
+    }
+
     override fun onCleared() {
         super.onCleared()
         // 离开聊天后别让语音继续在后台播
         com.lianyu.ai.uicommon.component.VoicePlayer.stop()
-        // 关闭消息队列，让消费者协程退出等待
-        messageQueue.close()
-        // 取消 applicationApiScope：停止当前 ViewModel 的消费者协程、内容预热等 UI 相关任务。
-        // [P0 FIX] 不要取消 turnState.sendMessageJob：AI 请求已迁移到 chatBackgroundScope（应用级作用域），
-        // 退出聊天页面后应继续运行并写入数据库，重新进入聊天时即可看到回复。
+        // 取消 applicationApiScope：只停掉试听这类跟页面绑定的任务。
+        // 回复的合并窗口、等摘要、生成、追问都在 ReplyQueue（进程级）里，退出聊天页不受影响，
+        // 重新进入聊天页时状态也还在。
         applicationApiScope.cancel()
         
         avatarUnsubscribe?.invoke()
         avatarUnsubscribe = null
-        chatTypingState.stopTyping()
-        _activeRequests.set(0)
-        _isLoading.value = false
-        _isRegenerating.value = false
         _reasoningText.value = ""
         _isReasoning.value = false
         _recentMessages.value = emptyList()

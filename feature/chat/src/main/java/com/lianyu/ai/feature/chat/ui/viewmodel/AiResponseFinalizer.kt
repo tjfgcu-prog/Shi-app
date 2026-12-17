@@ -13,14 +13,13 @@ import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.feature.chat.data.ChatContextResolver
 import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
+import com.lianyu.ai.feature.chat.reply.ReplyQueue
 import com.lianyu.ai.feature.chat.voice.ChatTtsController
 import com.lianyu.ai.feature.chat.voice.VoiceSynthQueue
 import com.lianyu.ai.database.model.MessageType
 import com.lianyu.ai.common.AppSettingsStore
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
 /** 语音回复模式下，单个气泡最多多少字（单条语音最长约 60 秒，中文约 4~5 字/秒，留出余量） */
@@ -39,7 +38,7 @@ private const val BREEZE_VOICE_CHUNK_MAX_CHARS = 80
  * 4. 分段发送（模拟真人连续发消息；人物设置里开了"消息合并"、或正在用 Breeze 语音时不拆，整条回复一个气泡）
  * 5. 微信广播
  * 6. 摘要记录（每轮记一轮，累积 5 轮后自动生成）
- * 7. 连续追问（概率触发）
+ * 7. 连续追问（概率触发；交给进程级回复队列，等不到新消息才发；本地模式不发）
  * 8. 流式分段朗读（READ_ALOUD 模式）
  *
  * @param companionId 当前伴侣 ID
@@ -50,7 +49,6 @@ private const val BREEZE_VOICE_CHUNK_MAX_CHARS = 80
  * @param appSettingsStore 应用设置（reasoning 展示开关）
  * @param contextResolver 上下文解析（追问用）
  * @param aiService AI 服务（追问调用 generateFollowUpQuestion）
- * @param applicationApiScope 应用级作用域（追问异步发起）
  * @param reasoningText reasoning 文本 StateFlow（引用，非值拷贝）
  * @param isReasoning reasoning 显示开关 StateFlow（引用）
  * @param turnState 单轮状态（表情包互斥、stale sticker）
@@ -68,7 +66,6 @@ class AiResponseFinalizer(
     private val appSettingsStore: AppSettingsStore,
     private val contextResolver: ChatContextResolver,
     private val aiService: AiServiceProvider,
-    private val applicationApiScope: CoroutineScope,
     private val reasoningText: MutableStateFlow<String>,
     private val isReasoning: MutableStateFlow<Boolean>,
     private val turnState: ChatTurnState,
@@ -198,42 +195,40 @@ class AiResponseFinalizer(
 
     /**
      * 连续追问：AI回复后按概率触发追问，让对话继续下去。
-     * 条件：1) 设置允许追问 2) AI回复不含问句 3) 50%概率触发
+     * 条件：1) 设置允许追问 2) 不是本地模式（本地模型一次只能算一条，追问会占着模型拖慢正式回复）
+     *       3) AI回复不含问句 4) 50%概率触发
+     * 追问交给进程级的回复队列：等 2~5 秒，期间用户发了新消息就作废；退出聊天页也不会丢。
      */
-    private fun triggerFollowUpIfNeeded(aiContent: String, allowFollowUp: Boolean) {
+    private suspend fun triggerFollowUpIfNeeded(aiContent: String, allowFollowUp: Boolean) {
         if (!allowFollowUp) return
+        if (appSettingsStore.getAiModeLocal()) return
         if (questionRegex.containsMatchIn(aiContent)) return
         if (kotlin.random.Random.nextFloat() > 0.5f) return
 
-        applicationApiScope.launch {
-            try {
-                delay(ChatConstants.FOLLOW_UP_BASE_DELAY_MS + kotlin.random.Random.nextLong(ChatConstants.FOLLOW_UP_RANDOM_DELAY_MS))
+        val delayMs = ChatConstants.FOLLOW_UP_BASE_DELAY_MS + kotlin.random.Random.nextLong(ChatConstants.FOLLOW_UP_RANDOM_DELAY_MS)
+        ReplyQueue.scheduleFollowUp(companionId, delayMs) {
+            val history = contextResolver.getShortHistoryForAi(companionId, shortLimit = ChatConstants.SHORT_HISTORY_LIMIT)
+            // 取 companion 数据用于 AI 调用——通过回调从 ChatViewModel 获取
+            val companionInfo = companionInfoProvider?.invoke() ?: return@scheduleFollowUp
+            val followUp = aiService.generateFollowUpQuestion(
+                companionInfo, history.map { msg ->
+                    com.lianyu.ai.domain.AiChatMessage(
+                        isFromUser = msg.isFromUser,
+                        content = msg.content,
+                        timestamp = msg.timestamp,
+                        type = if (msg.type == com.lianyu.ai.database.model.MessageType.IMAGE)
+                            com.lianyu.ai.domain.AiMessageType.IMAGE
+                        else com.lianyu.ai.domain.AiMessageType.TEXT,
+                        companionId = companionId
+                    )
+                }, aiContent
+            ) ?: return@scheduleFollowUp
 
-                val history = contextResolver.getShortHistoryForAi(companionId, shortLimit = ChatConstants.SHORT_HISTORY_LIMIT)
-                // 取 companion 数据用于 AI 调用——通过回调从 ChatViewModel 获取
-                val companionInfo = companionInfoProvider?.invoke() ?: return@launch
-                val followUp = aiService.generateFollowUpQuestion(
-                    companionInfo, history.map { msg ->
-                        com.lianyu.ai.domain.AiChatMessage(
-                            isFromUser = msg.isFromUser,
-                            content = msg.content,
-                            timestamp = msg.timestamp,
-                            type = if (msg.type == com.lianyu.ai.database.model.MessageType.IMAGE)
-                                com.lianyu.ai.domain.AiMessageType.IMAGE
-                            else com.lianyu.ai.domain.AiMessageType.TEXT,
-                            companionId = companionId
-                        )
-                    }, aiContent
-                ) ?: return@launch
+            val followUpMsg = buildAiMessage(followUp)
+            val msgId = chatRepository.sendMessageAndGetId(followUpMsg)
+            scheduleVoiceUpgrade(msgId, followUp)
 
-                val followUpMsg = buildAiMessage(followUp)
-                val msgId = chatRepository.sendMessageAndGetId(followUpMsg)
-                scheduleVoiceUpgrade(msgId, followUp)
-                
-                SecureLog.d("ChatViewModel", "Follow-up question sent: $followUp")
-            } catch (e: Exception) {
-                SecureLog.w("ChatViewModel", "Follow-up question failed: ${e.message}")
-            }
+            SecureLog.d("ChatViewModel", "Follow-up question sent: $followUp")
         }
     }
 

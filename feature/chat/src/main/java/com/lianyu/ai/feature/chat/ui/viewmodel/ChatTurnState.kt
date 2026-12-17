@@ -1,14 +1,13 @@
 package com.lianyu.ai.feature.chat.ui.viewmodel
 
 import com.lianyu.ai.common.StickerInfo
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
 
 /**
  * Encapsulates per-turn mutable state for a chat conversation.
  *
  * Extracted from ChatViewModel to give explicit lifecycle to previously
- * scattered mutable fields: sticker state, send job, and concurrency mutex.
+ * scattered mutable fields: sticker state and concurrency mutex.
  */
 class ChatTurnState {
     /** Whether a sticker was already sent during this turn. */
@@ -16,9 +15,6 @@ class ChatTurnState {
 
     /** Sticker queued by TextProcessor but not yet persisted. Used to randomize sticker/text order. */
     var pendingSticker: StickerInfo? = null
-
-    /** Active message-sending coroutine job, cancelled when a new message starts. */
-    var sendMessageJob: Job? = null
 
     /** Mutex for atomic sticker send operations. */
     val stickerMutex: Mutex = Mutex()
