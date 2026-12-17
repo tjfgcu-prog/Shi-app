@@ -57,10 +57,13 @@ object ReplyQueue {
         val busy: Boolean = false
     )
 
+    /** 一条已存库的用户文字消息：内容 + 它在库里的编号（用来分清"这一回合回复哪几条"）。 */
+    class UserText(val content: String, val messageId: Long)
+
     /** 队列处理回合时调用的"干活的人"，由聊天页（ViewModel）实现。 */
     interface Worker {
-        /** 回复一批用户文字消息（已在库里）。 */
-        suspend fun replyToText(batch: List<String>)
+        /** 回复一批用户文字消息（已在库里，按发送顺序）。 */
+        suspend fun replyToText(batch: List<UserText>)
 
         /** 回复一张用户发的图片（已在库里）。 */
         suspend fun replyToImage(imagePath: String)
@@ -70,7 +73,7 @@ object ReplyQueue {
     }
 
     private sealed interface Item {
-        class Text(val content: String) : Item
+        class Text(val text: UserText) : Item
         class Image(val path: String) : Item
         class Regenerate(val target: ChatMessage) : Item
     }
@@ -121,9 +124,9 @@ object ReplyQueue {
         lane(companionId).worker = worker
     }
 
-    /** 用户文字消息（已存库）入队。队伍满了返回 false。 */
-    fun submitText(companionId: Long, content: String): Boolean =
-        enqueue(lane(companionId), Item.Text(content), rejectIfBusy = false)
+    /** 用户文字消息（已存库，[messageId] 是它在库里的编号）入队。队伍满了返回 false。 */
+    fun submitText(companionId: Long, content: String, messageId: Long): Boolean =
+        enqueue(lane(companionId), Item.Text(UserText(content, messageId)), rejectIfBusy = false)
 
     /** 用户图片消息（已存库）入队。队伍满了返回 false。 */
     fun submitImage(companionId: Long, imagePath: String): Boolean =
@@ -248,7 +251,7 @@ object ReplyQueue {
      * 窗口里遇到图片/重新生成就停止收集，作为下一个回合返回（顺序不变）。
      */
     private suspend fun processTexts(lane: Lane, first: Item.Text): Item? {
-        val batch = mutableListOf(first.content)
+        val batch = mutableListOf(first.text)
         var carry: Item? = null
 
         val windowStart = System.currentTimeMillis()
@@ -259,7 +262,7 @@ object ReplyQueue {
                 continue
             }
             val item = next.getOrThrow()
-            if (item is Item.Text) batch.add(item.content) else carry = item
+            if (item is Item.Text) batch.add(item.text) else carry = item
         }
 
         // 窗口结束后再排空一次残余（边界情况：delay 期间刚好到达的消息）
@@ -267,7 +270,7 @@ object ReplyQueue {
             val extra = lane.channel.tryReceive()
             if (extra.isFailure) break
             val item = extra.getOrThrow()
-            if (item is Item.Text) batch.add(item.content) else carry = item
+            if (item is Item.Text) batch.add(item.text) else carry = item
         }
 
         // 单批次最多 MESSAGE_BATCH_MAX_SIZE 条，超出的拆成后续子批次（不丢任何消息）
