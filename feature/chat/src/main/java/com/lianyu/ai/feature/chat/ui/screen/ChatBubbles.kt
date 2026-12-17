@@ -287,6 +287,8 @@ fun ChatBubble(
     
     onRecall: ((ChatMessage) -> Unit)? = null,
     onRegenerate: ((ChatMessage) -> Unit)? = null,
+    /** 文字生成期间为 false：菜单里的"重新生成"置灰不可点 */
+    regenerateEnabled: Boolean = true,
     onEditMessage: ((ChatMessage, String) -> Unit)? = null,
     onRetryVoice: ((ChatMessage) -> Unit)? = null,
     onCancelQueuedVoice: ((ChatMessage) -> Unit)? = null,
@@ -523,12 +525,15 @@ fun ChatBubble(
                 )
             }
             if (!isUser && onRegenerate != null) {
+                // 灰掉时：文字和图标降低透明度，enabled=false 让它点不动
+                val regenerateAlpha = if (regenerateEnabled) 1f else 0.38f
                 DropdownMenuItem(
+                    enabled = regenerateEnabled,
                     text = {
                         Text(
                             text = "重新生成",
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = regenerateAlpha)
                         )
                     },
                     onClick = {
@@ -537,7 +542,7 @@ fun ChatBubble(
                     },
                     leadingIcon = {
                         Icon(Icons.Outlined.Refresh, "重新生成",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = regenerateAlpha),
                             modifier = Modifier.size(20.dp))
                     }
                 )

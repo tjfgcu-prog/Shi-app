@@ -212,12 +212,16 @@ fun ChatScreen(
     val isLoadingMore by viewModel.isLoadingMore.collectAsState()
     val hasMoreMessages by viewModel.hasMoreMessages.collectAsState()
     val companionData by viewModel.companionData.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val isTyping by viewModel.isTyping.collectAsState()
+    // 回复状态来自进程级回复队列：退出再进聊天页，"正在输入"等状态仍在
+    val replyState by viewModel.replyState.collectAsState()
+    val isLoading = replyState.typing
+    val isTyping = replyState.typing
     // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
-    val isSummarizing by viewModel.isSummarizing.collectAsState()
+    val isSummarizing = replyState.summarizing
+    val isRegenerating = replyState.regenerating
+    // 文字生成期间（排队/生成/发送/追问生成）"重新生成"置灰
+    val isReplyBusy = replyState.busy
     val typingText by viewModel.typingText.collectAsState()
-    val isRegenerating by viewModel.isRegenerating.collectAsState()
     val isReasoning by viewModel.isReasoning.collectAsState()
     val reasoningText by viewModel.reasoningText.collectAsState()
     val availableApis by viewModel.availableApis.collectAsState()
@@ -508,6 +512,7 @@ fun ChatScreen(
                         
                         onRecall = { msg -> viewModel.recallMessage(msg) },
                         onRegenerate = { msg -> viewModel.regenerateMessage(msg) },
+                        regenerateEnabled = !isReplyBusy,
                         onEditMessage = { msg, text -> viewModel.editAiMessage(msg, text) },
                         onRetryVoice = { msg -> viewModel.retryVoice(msg) },
                         onCancelQueuedVoice = { msg -> viewModel.cancelQueuedVoice(msg) },

@@ -258,16 +258,19 @@ fun ChatDetailScreen(
                         }
                     }
                 )
-                HorizontalDivider(modifier = Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                SettingsToggleRow(
-                    title = "允许连续追问",
-                    checked = settings.allowFollowUpMessage,
-                    onCheckedChange = { checked ->
-                        scope.launch {
-                            store.updateSettings(companionId) { it.copy(allowFollowUpMessage = checked) }
+                // 本地模式不发连续追问（本地模型一次只能算一条，追问会拖慢正式回复），不显示这个开关
+                if (!aiModeLocal) {
+                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    SettingsToggleRow(
+                        title = "允许连续追问",
+                        checked = settings.allowFollowUpMessage,
+                        onCheckedChange = { checked ->
+                            scope.launch {
+                                store.updateSettings(companionId) { it.copy(allowFollowUpMessage = checked) }
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
