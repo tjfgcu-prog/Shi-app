@@ -12,6 +12,9 @@ class LocalChatRoundsTest {
 
     private fun List<List<ChatMessage>>.texts() = map { round -> round.map { it.content } }
 
+    private fun userWithId(id: Long, text: String) = ChatMessage(id = id, companionId = 1, content = text, isFromUser = true, timestamp = id)
+    private fun aiWithId(id: Long, text: String) = ChatMessage(id = id, companionId = 1, content = text, isFromUser = false, timestamp = id)
+
     @Test
     fun emptyHistoryHasNoRounds() {
         assertTrue(splitIntoRounds(emptyList()).isEmpty())
@@ -48,5 +51,33 @@ class LocalChatRoundsTest {
     fun onlyProactiveMessagesFormOneRound() {
         val rounds = splitIntoRounds(listOf(ai("hi", 1), ai("hello", 2)))
         assertEquals(listOf(listOf("hi", "hello")), rounds.texts())
+    }
+
+    @Test
+    fun lateReplyToEarlierQuestionGoesBeforeTheCurrentTurn() {
+        // 连发两问：对第一问的回复（id=7）比第二问（id=6）更晚入库
+        val messages = listOf(userWithId(5, "问1"), userWithId(6, "问2"), aiWithId(7, "答1"))
+        val arranged = arrangeForTurn(messages, setOf(6L))
+        assertEquals(listOf("问1", "答1", "问2"), arranged.map { it.content })
+    }
+
+    @Test
+    fun laterUserMessagesAreLeftForTheNextTurn() {
+        val messages = listOf(userWithId(1, "u1"), aiWithId(2, "a1"), userWithId(3, "u2"), userWithId(4, "u3"))
+        val arranged = arrangeForTurn(messages, setOf(3L))
+        assertEquals(listOf("u1", "a1", "u2"), arranged.map { it.content })
+    }
+
+    @Test
+    fun wholeBatchStaysInOrderAtTheEnd() {
+        val messages = listOf(userWithId(1, "u1"), aiWithId(2, "a1"), userWithId(3, "u2"), userWithId(4, "u3"), aiWithId(5, "a-late"))
+        val arranged = arrangeForTurn(messages, setOf(3L, 4L))
+        assertEquals(listOf("u1", "a1", "a-late", "u2", "u3"), arranged.map { it.content })
+    }
+
+    @Test
+    fun emptyTurnIdsKeepTheOriginalOrder() {
+        val messages = listOf(userWithId(1, "u1"), aiWithId(2, "a1"), userWithId(3, "u2"))
+        assertEquals(messages, arrangeForTurn(messages, emptySet()))
     }
 }
