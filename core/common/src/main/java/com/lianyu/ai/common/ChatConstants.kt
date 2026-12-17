@@ -126,5 +126,14 @@ object VoiceMessageCodec {
         val text = content.substringAfter(SEPARATOR)
         return text.ifBlank { null }
     }
+
+    /**
+     * 交给模型看的文字：语音消息只留原文（去掉时长前缀和分隔符），原文为空写"[语音]"；
+     * 不是语音消息的原样返回。否则模型会看到 `[语音] 5"` 加控制字符，还会跟着学。
+     */
+    fun toModelText(content: String): String {
+        if (!content.contains(SEPARATOR)) return content
+        return extractText(content) ?: "[语音]"
+    }
 }
 
