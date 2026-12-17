@@ -6,6 +6,7 @@ import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.common.StickerManager
 import com.lianyu.ai.common.TimeoutBudgets
+import com.lianyu.ai.common.VoiceMessageCodec
 import com.lianyu.ai.common.YandereModeManager
 
 import com.lianyu.ai.database.AppDatabase
@@ -986,10 +987,11 @@ class AiService(context: Context) : AiServiceProvider {
 
     /**
      * 历史消息交给模型的文字：图片消息的 content 是本机文件路径（群聊里是 "[图片] 路径"），
-     * 路径对模型没有意义还白占 token，统一换成「[图片]」。
+     * 路径对模型没有意义还白占 token，统一换成「[图片]」；
+     * 语音消息的 content 带时长前缀和控制字符，只留原文。
      */
     private fun ChatMessage.modelText(): String =
-        if (type == MessageType.IMAGE || content.startsWith("[图片]")) "[图片]" else content
+        if (type == MessageType.IMAGE || content.startsWith("[图片]")) "[图片]" else VoiceMessageCodec.toModelText(content)
 
     private fun buildMessages(
         history: List<ChatMessage>,
@@ -1928,18 +1930,13 @@ class AiService(context: Context) : AiServiceProvider {
         recentMessages: List<ChatMessage>,
         lastAiContent: String
     ): String? = withContext(Dispatchers.IO) {
-        // 严格跟随全局模式：本地模式只用本地模型，云端模式只用云端 API，互不回退
-        val localMode = isLocalMode()
-        val localModelProvider = if (localMode) readyLocalProvider() else null
-        val config = if (localMode) null else resolveConfig()
-        if (localMode) {
-            if (localModelProvider == null) return@withContext null
-        } else if (config == null || config.model.isBlank()) {
-            return@withContext null
-        }
+        // 本地模式不发连续追问（本地模型一次只能算一条，追问会拖慢正式回复）；这里只走云端 API
+        if (isLocalMode()) return@withContext null
+        val config = resolveConfig()
+        if (config == null || config.model.isBlank()) return@withContext null
 
         val sortedMessages = recentMessages.sortedBy { it.timestamp }
-        val lastUserMsg = sortedMessages.lastOrNull { it.isFromUser }?.content ?: ""
+        val lastUserMsg = sortedMessages.lastOrNull { it.isFromUser }?.modelText() ?: ""
         val recentContext = sortedMessages.takeLast(10)
 
         val followUpInstruction = buildString {
@@ -1955,34 +1952,20 @@ class AiService(context: Context) : AiServiceProvider {
         }
 
         try {
-            val rawResponse = if (localModelProvider != null) {
-                // 本地：把最近的对话拼成文本，一起交给本地模型（旧图片消息换成 [图片]）
-                val recentText = recentContext.joinToString("\n") { msg ->
-                    val text = if (msg.type == MessageType.IMAGE) "[图片]" else msg.content
-                    "${if (msg.isFromUser) "用户" else companion.name}：$text"
+            val messages = mutableListOf<Message>()
+            for (msg in recentContext) {
+                messages.add(Message(
+                    role = if (msg.isFromUser) "user" else "assistant",
+                    content = msg.modelText()
+                ))
+            }
+            messages.add(Message("user", followUpInstruction))
+            val rawResponse = when (config.provider) {
+                ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
+                    callOpenAiCompatible(config, messages)
                 }
-                val raw = generateLocalWaiting(
-                    localModelProvider,
-                    prompt = "$recentText\n\n$followUpInstruction",
-                    context = "你是${companion.name}，正在和用户聊天。"
-                ) ?: throw java.util.concurrent.TimeoutException("Local model timeout")
-                LocalModelReply.clean(raw, companion.name)
-            } else {
-                val messages = mutableListOf<Message>()
-                for (msg in recentContext) {
-                    messages.add(Message(
-                        role = if (msg.isFromUser) "user" else "assistant",
-                        content = msg.modelText()
-                    ))
-                }
-                messages.add(Message("user", followUpInstruction))
-                when (config!!.provider) {
-                    ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
-                        callOpenAiCompatible(config, messages)
-                    }
-                    ApiProvider.ANTHROPIC -> {
-                        callAnthropic(config, messages, "")
-                    }
+                ApiProvider.ANTHROPIC -> {
+                    callAnthropic(config, messages, "")
                 }
             }
             val cleaned = rawResponse
