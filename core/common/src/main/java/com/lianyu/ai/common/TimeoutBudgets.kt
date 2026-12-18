@@ -20,7 +20,7 @@ object TimeoutBudgets {
     const val SUMMARY_LOCAL_MS = 120_000L           // 摘要（本地模型；须小于 CHAT_VM_LOCAL_MODEL_TIMEOUT_MS）
     const val SUMMARY_API_MS = 120_000L             // 摘要（云端模型；最多 1000 字，后台并行，放宽些）
     
-    const val CHAT_VM_BATCH_WINDOW_MS = 2_500L      // ChatViewModel 批量合并窗口
+    const val CHAT_VM_BATCH_WINDOW_MS = 2_500L      // ReplyQueue 批量合并窗口
 
 
     // === HTTP 客户端通用超时（OkHttp connectTimeout/readTimeout/writeTimeout/pingInterval） ===
