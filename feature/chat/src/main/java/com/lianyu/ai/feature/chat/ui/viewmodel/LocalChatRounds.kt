@@ -36,11 +36,12 @@ internal fun splitIntoRounds(messages: List<ChatMessage>): List<List<ChatMessage
  * - 这一回合的用户消息（[turnIds]）单独拿出来，按原顺序放到最后；
  * - 比这一回合更晚才发的用户消息（编号更大）留给下一回合，这次不放；
  * - 其余消息（包括迟到的、对前一条的回复）保持原顺序放在前面。
- * [turnIds] 为空（如重新生成）时原样返回。
+ * [turnIds] 为空（如重新生成），或在 [messages] 里一条都找不到时原样返回（免得把最新的用户消息丢了）。
  */
 internal fun arrangeForTurn(messages: List<ChatMessage>, turnIds: Set<Long>): List<ChatMessage> {
     val lastTurnId = turnIds.maxOrNull() ?: return messages
     val turn = messages.filter { it.id in turnIds }
+    if (turn.isEmpty()) return messages
     val before = messages.filter { it.id !in turnIds && !(it.isFromUser && it.id > lastTurnId) }
     return before + turn
 }

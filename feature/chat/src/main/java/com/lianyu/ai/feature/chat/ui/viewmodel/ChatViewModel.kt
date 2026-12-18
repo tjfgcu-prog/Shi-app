@@ -43,7 +43,6 @@ import com.lianyu.ai.domain.SummaryScope
 import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.UserProfileProvider
-import com.lianyu.ai.network.ChatTypingState
 import com.lianyu.ai.network.LocalModelReply
 import com.lianyu.ai.network.tts.TtsService
 import com.lianyu.ai.network.tts.VoiceAudioStore
@@ -53,6 +52,7 @@ import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.StickerInfo
 import com.lianyu.ai.common.StickerManager
 import com.lianyu.ai.common.TimeoutBudgets
+import com.lianyu.ai.common.VoiceMessageCodec
 import com.lianyu.ai.uicommon.model.ApiProviderInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -242,10 +242,6 @@ class ChatViewModel(
 
     
 
-    // 打字机效果的流式文字（目前没有写入方，始终为空；聊天页按它是否为空决定要不要跟着滚动）
-    private val chatTypingState = ChatTypingState()
-    val typingText: StateFlow<String> = chatTypingState.typingText
-
     private val turnState = ChatTurnState()
 
     init {
@@ -409,7 +405,7 @@ class ChatViewModel(
      * 语音消息只留原文（content 带时长前缀和控制字符，不去掉模型会照着学）。
      */
     private fun ChatMessage.localText(): String =
-        if (type == MessageType.IMAGE) "[图片]" else com.lianyu.ai.common.VoiceMessageCodec.toModelText(content)
+        if (type == MessageType.IMAGE) "[图片]" else VoiceMessageCodec.toModelText(content)
 
     /** 本地模型当前加载的上下文长度（token）；读不到时按 8K 算（AI 页的默认值）。 */
     private fun localContextLength(provider: LocalModelProvider): Int = when (val st = provider.getStatus()) {
@@ -575,7 +571,6 @@ class ChatViewModel(
                 return@launch
             }
             if (!ReplyQueue.submitText(companionId, content, messageId)) {
-                android.widget.Toast.makeText(getApplication(), "→ 入队失败: 队列已满", android.widget.Toast.LENGTH_SHORT).show()
                 _events.tryEmit(ChatUiEvent.Error("消息队列已满，请稍后再试"))
                 SecureLog.w("ChatViewModel", "Message queue full, dropped: ${content.take(20)}...")
             }
