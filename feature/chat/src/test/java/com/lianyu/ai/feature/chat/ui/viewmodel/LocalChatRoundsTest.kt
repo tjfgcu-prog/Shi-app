@@ -80,4 +80,10 @@ class LocalChatRoundsTest {
         val messages = listOf(userWithId(1, "u1"), aiWithId(2, "a1"), userWithId(3, "u2"))
         assertEquals(messages, arrangeForTurn(messages, emptySet()))
     }
+
+    @Test
+    fun turnMessagesMissingFromTheListKeepTheOriginalOrder() {
+        val messages = listOf(userWithId(1, "u1"), aiWithId(2, "a1"), userWithId(3, "u2"))
+        assertEquals(messages, arrangeForTurn(messages, setOf(99L)))
+    }
 }
