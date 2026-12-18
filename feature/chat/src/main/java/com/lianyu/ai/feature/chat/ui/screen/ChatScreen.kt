@@ -221,7 +221,6 @@ fun ChatScreen(
     val isRegenerating = replyState.regenerating
     // 文字生成期间（排队/生成/发送/追问生成）"重新生成"置灰
     val isReplyBusy = replyState.busy
-    val typingText by viewModel.typingText.collectAsState()
     val isReasoning by viewModel.isReasoning.collectAsState()
     val reasoningText by viewModel.reasoningText.collectAsState()
     val availableApis by viewModel.availableApis.collectAsState()
@@ -320,13 +319,6 @@ fun ChatScreen(
                 (if (isSummarizing) 1 else 0) +
                 (if (isReasoning && reasoningText.isNotBlank()) 1 else 0)
             listState.scrollToItem((currentItemCount - 1).coerceAtLeast(0))
-        }
-    }
-
-    // AI 流式回复时持续滚动到底部（typingText 变化但消息数不变）
-    LaunchedEffect(typingText) {
-        if (typingText.isNotBlank() && wasAtBottom) {
-            listState.scrollToItem((itemCount - 1).coerceAtLeast(0))
         }
     }
 
@@ -525,7 +517,6 @@ fun ChatScreen(
                     item(key = "typing_indicator") {
                         TypingIndicatorBubble(
                             companionData = companionData,
-                            typingText = typingText,
                             adaptiveSizing = adaptiveSizing,
                             isDarkTheme = isDarkTheme
                         )

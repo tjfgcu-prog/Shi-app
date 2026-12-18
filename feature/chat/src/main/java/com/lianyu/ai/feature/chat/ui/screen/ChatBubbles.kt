@@ -93,7 +93,6 @@ import kotlinx.coroutines.withContext
 @Composable
 fun TypingIndicatorBubble(
     companionData: CompanionModel?,
-    typingText: String,
     adaptiveSizing: AdaptiveSizing,
     isDarkTheme: Boolean
 ) {
@@ -141,11 +140,6 @@ fun TypingIndicatorBubble(
                     .padding(horizontal = adaptiveSizing.chatBubblePaddingHorizontal, vertical = adaptiveSizing.chatBubblePaddingVertical)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = typingText,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = adaptiveSizing.fontSizeBody.sp, lineHeight = 20.sp),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
                     Box(
                         modifier = Modifier
                             .padding(start = 2.dp)
