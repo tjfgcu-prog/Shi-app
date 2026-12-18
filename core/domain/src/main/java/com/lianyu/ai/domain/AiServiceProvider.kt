@@ -157,7 +157,7 @@ interface AiServiceProvider {
      * @param companion 伴侣角色信息
      * @param recentMessages 最近聊天消息
      * @param lastAiContent AI最后一条回复内容
-     * @return 追问内容，null 表示不生成
+     * @return 追问内容，null 表示不生成（本地模式一律不生成追问）
      */
     suspend fun generateFollowUpQuestion(
         companion: AiCompanionInfo,
