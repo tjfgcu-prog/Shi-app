@@ -256,9 +256,6 @@ fun ChatScreen(
         viewModel.events.collect { event ->
             when (event) {
                 is ChatUiEvent.Error -> notice.show(event.message, ChatNoticeState.LONG_MS)
-
-                is ChatUiEvent.Info -> notice.show(event.message)
-                
             }
         }
     }
