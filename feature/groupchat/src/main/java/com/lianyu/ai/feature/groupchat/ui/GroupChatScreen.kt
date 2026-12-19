@@ -71,8 +71,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -116,7 +114,10 @@ import com.lianyu.ai.uicommon.component.getChatBackground
 import com.lianyu.ai.uicommon.component.getChatBackgroundKey
 import com.lianyu.ai.uicommon.component.isCustomBackground
 import com.lianyu.ai.uicommon.component.rememberBackgroundBitmap
+import com.lianyu.ai.uicommon.component.ChatNoticeState
+import com.lianyu.ai.uicommon.component.ChatNoticeText
 import com.lianyu.ai.uicommon.component.ChatTimeDivider
+import com.lianyu.ai.uicommon.component.rememberChatNoticeState
 import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.feature.groupchat.GroupChatViewModel
 import com.lianyu.ai.feature.groupchat.GroupChatViewModelFactory
@@ -136,7 +137,8 @@ fun GroupChatScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    // 提示（被拦下、导入结果等）显示成顶栏正下方的一行小字，不存进群聊记录
+    val notice = rememberChatNoticeState()
     val stickerManager = remember { StickerManager.getInstance(context) }
 
     val viewModel: GroupChatViewModel = viewModel(
@@ -167,9 +169,9 @@ fun GroupChatScreen(
 
     // 全局 AI 模式：本地模式没有表情包和相册，输入栏不显示「+」；切到本地模式时已展开的面板一并收起
     val isLocalMode by viewModel.isLocalMode.collectAsState()
-    // 提示语（没配置 API / 没启用本地模型）用弹出提示条展示，不存进群聊记录
+    // 提示语（没配置 API / 没启用本地模型）显示成顶栏正下方的一行小字，不存进群聊记录
     LaunchedEffect(Unit) {
-        viewModel.notices.collect { snackbarHostState.showSnackbar(it) }
+        viewModel.notices.collect { notice.show(it, ChatNoticeState.LONG_MS) }
     }
     LaunchedEffect(isLocalMode) {
         if (isLocalMode) {
@@ -190,10 +192,10 @@ fun GroupChatScreen(
                     if (path != null) {
                         viewModel.sendImageMessage(path)
                     } else {
-                        snackbarHostState.showSnackbar("图片读取失败")
+                        notice.show("图片读取失败")
                     }
                 } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("发送图片失败: ${e.message}")
+                    notice.show("发送图片失败: ${e.message}")
                 }
             }
         }
@@ -215,12 +217,12 @@ fun GroupChatScreen(
                     val path = copyUriToCache(context, it, "sticker")
                     if (path != null) {
                         val count = stickerManager.importStickerZip(path)
-                        snackbarHostState.showSnackbar("成功导入 $count 个表情包")
+                        notice.show("成功导入 $count 个表情包")
                     } else {
-                        snackbarHostState.showSnackbar("文件读取失败")
+                        notice.show("文件读取失败")
                     }
                 } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("导入失败: ${e.message}")
+                    notice.show("导入失败: ${e.message}")
                 }
             }
         }
@@ -287,13 +289,6 @@ fun GroupChatScreen(
     val backgroundColor = if (isDarkTheme) MaterialTheme.colorScheme.background else chatBgColor
 
     Box(modifier = Modifier.fillMaxSize()) {
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 80.dp)
-        )
-
         // Background layer
         if (isCustomBg && customBgPainter != null) {
             Image(
@@ -385,9 +380,9 @@ fun GroupChatScreen(
                             val manager = StickerManager.getInstance(context)
                             val success = manager.deleteAllImportedStickers()
                             if (success) {
-                                snackbarHostState.showSnackbar("已删除全部表情包")
+                                notice.show("已删除全部表情包")
                             } else {
-                                snackbarHostState.showSnackbar("删除失败")
+                                notice.show("删除失败")
                             }
                         }
                     }
@@ -590,110 +585,118 @@ fun GroupChatScreen(
         }
 
         // Floating top bar - overlay
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 48.dp, start = 16.dp, end = 16.dp),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
-                IconButton(
-                    onClick = onNavigateBack,
-                    modifier = Modifier.size(32.dp)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.group_chat),
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.group_chat),
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    AnimatedContent(
-                        targetState = isLoading,
-                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
-                        label = "title_switch"
-                    ) { loading ->
-                        if (loading) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(10.dp),
-                                    strokeWidth = 1.5.dp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = stringResource(R.string.group_typing),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 14.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                // 群头像
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        AnimatedContent(
+                            targetState = isLoading,
+                            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
+                            label = "title_switch"
+                        ) { loading ->
+                            if (loading) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (groupData?.avatarUrl != null) {
-                                        AsyncImage(
-                                            model = groupData?.avatarUrl,
-                                            contentDescription = groupData?.name,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentScale = ContentScale.Crop
-                                        )
-                                    } else {
-                                        Text(
-                                            text = groupData?.name?.firstOrNull()?.toString() ?: "?",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.group_typing),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Normal,
+                                            fontSize = 14.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = groupData?.name ?: stringResource(R.string.group_chat),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    // 群头像
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (groupData?.avatarUrl != null) {
+                                            AsyncImage(
+                                                model = groupData?.avatarUrl,
+                                                contentDescription = groupData?.name,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        } else {
+                                            Text(
+                                                text = groupData?.name?.firstOrNull()?.toString() ?: "?",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = groupData?.name ?: stringResource(R.string.group_chat),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                // 群详情按钮
-                IconButton(
-                    onClick = { onNavigateToDetail(groupId) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = "群详情",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    // 群详情按钮
+                    IconButton(
+                        onClick = { onNavigateToDetail(groupId) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = "群详情",
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
+
+            // 提示（出错、被拦下、导入结果等）：顶栏正下方的一行小字，几秒后自动消失，不存进聊天记录
+            ChatNoticeText(notice)
         }
     }
 }
