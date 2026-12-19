@@ -349,7 +349,7 @@ class AiService(context: Context) : AiServiceProvider {
 
         return SecureLog.timed("AiService", "sendMessage") {
             withContext(Dispatchers.IO) {
-                // 提示语以 [TOAST] 开头：调用方弹出提示条，不存进聊天记录
+                // 提示语以 [TOAST] 开头：调用方在顶栏下方显示一行提示，不存进聊天记录
                 val config = resolveConfig()
                     ?: return@withContext AiResponse("[TOAST]请先配置并启用可用的API")
 
