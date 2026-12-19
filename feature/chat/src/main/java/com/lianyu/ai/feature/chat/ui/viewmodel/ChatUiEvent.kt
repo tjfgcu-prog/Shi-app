@@ -9,10 +9,6 @@ import androidx.compose.runtime.Stable
  */
 @Stable
 sealed class ChatUiEvent {
-    /** Non-blocking info: message sent, stream started, etc. */
-    data class Info(val message: String) : ChatUiEvent()
-
-    /** Recoverable error to show as SnackBar/Toast */
+    /** 可恢复的错误或被拦下的提示：在顶栏下方显示一行小字（不存进聊天记录） */
     data class Error(val message: String) : ChatUiEvent()
-
 }
