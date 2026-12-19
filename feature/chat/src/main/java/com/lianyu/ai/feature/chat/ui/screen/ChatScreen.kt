@@ -73,9 +73,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 
 import androidx.compose.runtime.Composable
@@ -122,7 +119,10 @@ import com.lianyu.ai.uicommon.component.ChatInputExtensionPanel
 import com.lianyu.ai.uicommon.component.StickerPanel
 import com.lianyu.ai.uicommon.component.SummarizingNotice
 import com.lianyu.ai.common.ChatConstants
+import com.lianyu.ai.uicommon.component.ChatNoticeState
+import com.lianyu.ai.uicommon.component.ChatNoticeText
 import com.lianyu.ai.uicommon.component.ChatTimeDivider
+import com.lianyu.ai.uicommon.component.rememberChatNoticeState
 import com.lianyu.ai.common.StickerInfo
 import com.lianyu.ai.common.StickerManager
 import com.lianyu.ai.uicommon.component.CompanionAvatar
@@ -152,7 +152,8 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    // 提示（出错、被拦下、导入结果等）显示成顶栏正下方的一行小字，不存进聊天记录
+    val notice = rememberChatNoticeState()
     val stickerManager = remember { StickerManager.getInstance(context) }
 
     val viewModel: ChatViewModel = viewModel(
@@ -170,12 +171,12 @@ fun ChatScreen(
                     val path = copyUriToCache(context, it)
                     if (path != null) {
                         val count = stickerManager.importStickerZip(path)
-                        snackbarHostState.showSnackbar("成功导入 $count 个表情包")
+                        notice.show("成功导入 $count 个表情包")
                     } else {
-                        snackbarHostState.showSnackbar("文件读取失败")
+                        notice.show("文件读取失败")
                     }
                 } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("导入失败: ${e.message}")
+                    notice.show("导入失败: ${e.message}")
                 }
             }
         }
@@ -193,10 +194,10 @@ fun ChatScreen(
                     if (imagePath != null) {
                         viewModel.sendImageMessage(imagePath)
                     } else {
-                        snackbarHostState.showSnackbar("图片读取失败")
+                        notice.show("图片读取失败")
                     }
                 } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("图片处理失败: ${e.message}")
+                    notice.show("图片处理失败: ${e.message}")
                 }
             }
         }
@@ -254,12 +255,9 @@ fun ChatScreen(
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
-                is ChatUiEvent.Error -> snackbarHostState.showSnackbar(
-                    message = event.message,
-                    duration = SnackbarDuration.Long
-                )
-                
-                is ChatUiEvent.Info -> snackbarHostState.showSnackbar(event.message)
+                is ChatUiEvent.Error -> notice.show(event.message, ChatNoticeState.LONG_MS)
+
+                is ChatUiEvent.Info -> notice.show(event.message)
                 
             }
         }
@@ -417,14 +415,6 @@ fun ChatScreen(
     val stickers = remember { mutableStateListOf<StickerInfo>() }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Snackbar host
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 80.dp)
-        )
-
         // Background layer
         if (isCustomBg && customBgPainter != null) {
             Image(
@@ -571,9 +561,9 @@ fun ChatScreen(
                             val manager = StickerManager.getInstance(context)
                             val success = manager.deleteAllImportedStickers()
                             if (success) {
-                                snackbarHostState.showSnackbar("已删除全部表情包")
+                                notice.show("已删除全部表情包")
                             } else {
-                                snackbarHostState.showSnackbar("删除失败")
+                                notice.show("删除失败")
                             }
                         }
                     }
@@ -642,103 +632,108 @@ fun ChatScreen(
         }
 
 // Floating top bar - overlay on top of messages
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    top = 48.dp,
-                    start = 16.dp, end = 16.dp
-                ),
-            contentAlignment = Alignment.Center
+                .padding(top = 48.dp, start = 16.dp, end = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
             ) {
-                IconButton(
-                    onClick = onNavigateBack,
-                    modifier = Modifier.size(32.dp)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.send),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.send),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
 
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AnimatedContent(
-                        targetState = isLoading,
-                        transitionSpec = {
-                            fadeIn(tween(200)) togetherWith fadeOut(tween(200))
-                        },
-                        label = "title_switch"
-                    ) { loading ->
-                        if (loading) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(10.dp),
-                                    strokeWidth = 1.5.dp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = stringResource(R.string.typing),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 14.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CompanionAvatar(
-                                    avatarUrl = companionData?.avatarUrl,
-                                    name = companionData?.name,
-                                    size = 24.dp
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = companionData?.name ?: "",
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                IconButton(
-                                    onClick = { onNavigateToDetail(companionId) },
-                                    modifier = Modifier.size(32.dp)
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = isLoading,
+                            transitionSpec = {
+                                fadeIn(tween(200)) togetherWith fadeOut(tween(200))
+                            },
+                            label = "title_switch"
+                        ) { loading ->
+                            if (loading) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Info,
-                                        contentDescription = "详情",
-                                        modifier = Modifier.size(20.dp),
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(10.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    Text(
+                                        text = stringResource(R.string.typing),
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Normal,
+                                            fontSize = 14.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CompanionAvatar(
+                                        avatarUrl = companionData?.avatarUrl,
+                                        name = companionData?.name,
+                                        size = 24.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = companionData?.name ?: "",
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    IconButton(
+                                        onClick = { onNavigateToDetail(companionId) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Info,
+                                            contentDescription = "详情",
+                                            modifier = Modifier.size(20.dp),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
                 
+                }
             }
+
+            // 提示（出错、被拦下、导入结果等）：顶栏正下方的一行小字，几秒后自动消失，不存进聊天记录
+            ChatNoticeText(notice)
         }
     }
 }
