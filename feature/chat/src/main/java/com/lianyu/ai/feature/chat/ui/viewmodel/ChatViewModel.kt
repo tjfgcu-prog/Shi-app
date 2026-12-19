@@ -390,7 +390,7 @@ class ChatViewModel(
 
     /**
      * 按当前全局模式检查能不能生成回复。
-     * 能返回 null；不能返回要弹出的提示语——用弹出提示条展示，不存进聊天记录。
+     * 能返回 null；不能返回要显示的提示语——在顶栏下方显示一行小字，不存进聊天记录。
      */
     private suspend fun blockedHint(): String? {
         return if (appSettingsStore.getAiModeLocal()) {
@@ -564,7 +564,7 @@ class ChatViewModel(
         chatBackgroundScope.launch(Dispatchers.IO) {
             val messageId = chatRepository.sendMessage(userMessage)
 
-            // 按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），这条消息不入队
+            // 按当前模式检查能不能生成：不能就显示一行提示（不存进聊天记录），这条消息不入队
             val hint = blockedHint()
             if (hint != null) {
                 _events.tryEmit(ChatUiEvent.Error(hint))
@@ -590,7 +590,7 @@ class ChatViewModel(
         ChatDebugLog.log("[ChatVM] doSendMessage ENTER, batchSize=${batch.size}, mergedContent='${content.take(50)}', apis=${_availableApis.value.size}")
 
         // 排队期间模式或模型状态可能变了，这里再检查一次；
-        // 不能生成就弹提示条（用户消息已在 sendMessage 中乐观存库显示），不存进聊天记录
+        // 不能生成就显示一行提示（用户消息已在 sendMessage 中乐观存库显示），不存进聊天记录
         blockedHint()?.let { hint ->
             _events.tryEmit(ChatUiEvent.Error(hint))
             return@doSendMessage
@@ -768,7 +768,7 @@ class ChatViewModel(
     /** 重新生成的实际流程，由 ReplyQueue 在轮到它时调用。 */
     private suspend fun runRegenerate(targetMessage: ChatMessage) {
         turnState.reset()
-        // 先按当前模式检查能不能生成：不能就弹提示条（不存进聊天记录），原消息保持不动
+        // 先按当前模式检查能不能生成：不能就显示一行提示（不存进聊天记录），原消息保持不动
         val hint = blockedHint()
         if (hint != null) {
             _events.tryEmit(ChatUiEvent.Error(hint))
