@@ -119,7 +119,7 @@ class GroupChatViewModel(
     val isLocalMode: StateFlow<Boolean> = appSettingsStore.aiModeLocalFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
-    // 提示语（弹出提示条展示，不存进群聊记录）
+    // 提示语（在顶栏下方显示一行小字，不存进群聊记录）
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val notices: SharedFlow<String> = _notices.asSharedFlow()
 
@@ -284,7 +284,7 @@ class GroupChatViewModel(
                 )
                 groupMessageRepository.sendMessage(userMessage)
 
-                // 按当前模式检查能不能生成：不能就弹提示条（不存进群聊记录），不触发回复
+                // 按当前模式检查能不能生成：不能就显示一行提示（不存进群聊记录），不触发回复
                 val hint = blockedHint()
                 if (hint != null) {
                     _notices.tryEmit(hint)
@@ -968,7 +968,7 @@ class GroupChatViewModel(
         sendMessageJob?.cancel()
         sendMessageJob = applicationScope.launch(Dispatchers.IO) {
             try {
-                // 先按当前模式检查能不能生成：不能就弹提示条，原消息保持不动
+                // 先按当前模式检查能不能生成：不能就显示一行提示，原消息保持不动
                 val hint = blockedHint()
                 if (hint != null) {
                     _notices.tryEmit(hint)
