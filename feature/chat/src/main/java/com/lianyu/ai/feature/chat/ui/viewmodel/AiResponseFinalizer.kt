@@ -16,6 +16,8 @@ import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
 import com.lianyu.ai.feature.chat.reply.ReplyQueue
 import com.lianyu.ai.feature.chat.voice.ChatTtsController
 import com.lianyu.ai.feature.chat.voice.VoiceSynthQueue
+import com.lianyu.ai.network.tts.TtsTextSplitter
+import com.lianyu.ai.common.BracketText
 import com.lianyu.ai.database.model.MessageType
 import com.lianyu.ai.common.AppSettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,9 +26,6 @@ import kotlinx.coroutines.sync.withLock
 
 /** 语音回复模式下，单个气泡最多多少字（单条语音最长约 60 秒，中文约 4~5 字/秒，留出余量） */
 private const val VOICE_CHUNK_MAX_CHARS = 200
-
-/** Breeze 合成很慢（固定开销约 17 秒 + 每秒语音约 3.6 秒），单个气泡别太长，免得一次要等好几分钟 */
-private const val BREEZE_VOICE_CHUNK_MAX_CHARS = 80
 
 /**
  * AI 回复落地处理器（从 ChatViewModel 抽取，方案B：独立类 + 委托存根）。
@@ -89,8 +88,15 @@ class AiResponseFinalizer(
         }
 
         val settings = chatDetailSettingsStore.getSettings(companionId)
+        // 本地模式 + 关闭了"心理活动描写"：提示词里只是请求模型别写括号，小模型有时不听，
+        // 所以存库前硬性把括号里的内容去掉（云端不动）
+        val modelText = if (appSettingsStore.getAiModeLocal() && !appSettingsStore.getInnerThoughtEnabled(companionId)) {
+            BracketText.strip(aiContent)
+        } else {
+            aiContent
+        }
         // 本地模式（stickersEnabled=false）不发表情包：不解析 [描述] 标记，也不按概率自动补发
-        val processedText = TextProcessor.processStickerTagsForSplit(aiContent, stickerManager, settings.stickerProbability, stickersEnabled) { sendStickerMessage(it) }
+        val processedText = TextProcessor.processStickerTagsForSplit(modelText, stickerManager, settings.stickerProbability, stickersEnabled) { sendStickerMessage(it) }
 
         // 分段发送：将AI回复拆分为多条短消息，模拟真人连续发送。
         // 人物设置里开了"消息合并"、或正在用 Breeze 语音（逐句合成太慢）时不拆，整条回复放在一个气泡里。
@@ -102,8 +108,9 @@ class AiResponseFinalizer(
             splitIntoSegments(processedText)
         }
         val segments = if (chatTtsController.isVoiceReplyEnabled()) {
-            val maxChars = if (breezeVoice) BREEZE_VOICE_CHUNK_MAX_CHARS else VOICE_CHUNK_MAX_CHARS
-            rawSegments.flatMap { chunkForVoice(it, maxChars) }
+            // Breeze 合成很慢（见 TtsTextSplitter.BREEZE_MAX_CHARS），单个气泡别太长，免得一次要等好几分钟
+            val maxChars = if (breezeVoice) TtsTextSplitter.BREEZE_MAX_CHARS else VOICE_CHUNK_MAX_CHARS
+            rawSegments.flatMap { TtsTextSplitter.split(it, maxChars) }
         } else {
             rawSegments
         }
@@ -176,7 +183,7 @@ class AiResponseFinalizer(
                 val companionName = companionInfoProvider?.invoke()?.name ?: "角色"
                 summaryProvider.recordTurn(
                     SummaryScope.COMPANION, companionId, companionName,
-                    userContentForSummary, listOf(companionName to aiContent)
+                    userContentForSummary, listOf(companionName to modelText)
                 )
             }.onFailure {
                 SecureLog.e("ChatViewModel", "Summary record failed: ${it.message}")
@@ -230,28 +237,6 @@ class AiResponseFinalizer(
 
             SecureLog.d("ChatViewModel", "Follow-up question sent: $followUp")
         }
-    }
-
-    /**
-     * 语音回复模式下，限制单个气泡的字数（单条语音最长约 60 秒；Breeze 合成慢，上限更小）。
-     * 用"按字数截断"来控制时长（比合成后剪音频文件简单可靠，不同供应商都适用）：
-     * 中文正常语速约 4~5 字/秒，200 字约 45~50 秒，留出安全余量。
-     * 超过 [maxChars] 的文本会被切成多段，作为连续多条语音气泡发送（跟真人连发语音一样）。
-     */
-    private fun chunkForVoice(text: String, maxChars: Int): List<String> {
-        if (text.length <= maxChars) return listOf(text)
-        val chunks = mutableListOf<String>()
-        var remaining = text
-        while (remaining.length > maxChars) {
-            // 优先在句号/感叹号/问号/换行处切，找不到就硬切
-            val window = remaining.substring(0, maxChars)
-            val cutIdx = window.lastIndexOfAny(charArrayOf('。', '！', '？', '\n', '，'))
-            val cut = if (cutIdx > maxChars / 2) cutIdx + 1 else maxChars
-            chunks.add(remaining.substring(0, cut))
-            remaining = remaining.substring(cut)
-        }
-        if (remaining.isNotBlank()) chunks.add(remaining)
-        return chunks
     }
 
     /**

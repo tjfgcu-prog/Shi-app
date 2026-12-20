@@ -742,11 +742,21 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * 撤回消息，并把它从 AI 能看到的地方清干净：
+     * - 回复队列里还在排队的这条不再回复；
+     * - 云端的上下文缓存按"最后一条消息的编号"判断是否过期，撤回的不是最后一条时缓存不会失效，
+     *   被撤回的话会一直留在提示词里，所以这里主动清掉；
+     * - 语音队列里这条的合成也取消。
+     * 摘要里已经摘进去的不管。放在应用级作用域里做：撤回后马上退出聊天页也不会被取消。
+     */
     fun recallMessage(message: ChatMessage) {
-        viewModelScope.launch(Dispatchers.IO) {
+        chatBackgroundScope.launch(Dispatchers.IO) {
             try {
+                ReplyQueue.discard(companionId, message.id)
                 VoiceSynthQueue.discard(message.id)
                 chatRepository.deleteMessage(message)
+                contextResolver.clearCache(companionId)
                 SecureLog.d("ChatViewModel", "消息已撤回: id=${message.id}")
             } catch (e: Exception) {
                 SecureLog.e("ChatViewModel", "recallMessage failed", e)
@@ -780,6 +790,8 @@ class ChatViewModel(
         try {
             VoiceSynthQueue.discard(targetMessage.id)
             chatRepository.deleteMessage(targetMessage)
+            // 删的不是最后一条时上下文缓存不会自己失效，旧消息会留在提示词里
+            contextResolver.clearCache(companionId)
             // [P1 FIX] 重生成使用用户设置的上下文条数，不再写死 100
             val allMessages = contextResolver.getHistoryForAi(companionId)
             val companion = currentCompanion()
