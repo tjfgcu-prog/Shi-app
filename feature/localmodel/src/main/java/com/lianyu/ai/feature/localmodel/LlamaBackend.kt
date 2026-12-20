@@ -13,12 +13,14 @@ import org.nehuatl.llamacpp.LlamaHelper
 /**
  * 设置页「生成风格」里用户自己调的采样参数。
  * 没打开"自定义"时不用它（传 null），生成参数完全由底层库的默认值决定。
+ * 注意要保持 public：GgufLocalModel 是 public 类，它的 load/generate 参数里用到了这个类型，
+ * 类型比函数更不公开会编译不过（Kotlin 的"暴露"规则）。
  *
  * @property temperature 温度：越高越活泼、越跳脱，越低越保守、越稳
  * @property topP 只在累计概率达到 topP 的候选词里挑：越低越只选最稳的词
  * @property repeatPenalty 重复惩罚：大于 1 会抑制重复用词（如抄上一轮原话），太高会让话变别扭
  */
-internal data class LocalSampling(
+data class LocalSampling(
     val temperature: Float,
     val topP: Float,
     val repeatPenalty: Float
