@@ -40,12 +40,25 @@ class LocalModelProviderImpl(context: Context) : LocalModelProvider {
     private fun getContextLength(): Int =
         ggufPrefs.getInt("gguf_context_length", 8192)
 
+    /**
+     * 设置页「生成风格」里自定义的采样参数；没打开"自定义"返回 null（用库的默认值）。
+     * 范围和设置页滑条一致，读出来再夹一次，防止异常值。
+     */
+    private fun getSampling(): LocalSampling? {
+        if (!ggufPrefs.getBoolean("gguf_sampling_custom", false)) return null
+        return LocalSampling(
+            temperature = ggufPrefs.getFloat("gguf_temperature", 0.7f).coerceIn(0.1f, 1.5f),
+            topP = ggufPrefs.getFloat("gguf_top_p", 0.9f).coerceIn(0.5f, 1.0f),
+            repeatPenalty = ggufPrefs.getFloat("gguf_repeat_penalty", 1.1f).coerceIn(1.0f, 1.3f)
+        )
+    }
+
     override suspend fun isAvailable(): Boolean = isGgufEnabled()
 
     override suspend fun generateResponse(prompt: String, context: String): String {
         val uri = ggufPrefs.getString("gguf_file_uri", null)
             ?: throw IllegalStateException("未选择 GGUF 模型文件")
-        return ggufModel.generate(uri, context, prompt, getContextLength())
+        return ggufModel.generate(uri, context, prompt, getContextLength(), getSampling())
     }
 
     override fun getStatus(): LocalModelStatus = ggufModel.status
@@ -61,7 +74,7 @@ class LocalModelProviderImpl(context: Context) : LocalModelProvider {
         }
         val startedAt = System.currentTimeMillis()
         return try {
-            val didLoad = ggufModel.load(uri, getContextLength())
+            val didLoad = ggufModel.load(uri, getContextLength(), getSampling())
             val ms = System.currentTimeMillis() - startedAt
             setEnabled(true)
             // 只有真的执行了加载才记录，避免"已加载"时把真实耗时覆盖成 0
@@ -96,7 +109,7 @@ class LocalModelProviderImpl(context: Context) : LocalModelProvider {
             ?: return LocalModelResult(false, "未选择 GGUF 模型文件")
         val startedAt = System.currentTimeMillis()
         return try {
-            val text = ggufModel.generate(uri, "", "请用一句话介绍你自己。", getContextLength())
+            val text = ggufModel.generate(uri, "", "请用一句话介绍你自己。", getContextLength(), getSampling())
             val ms = System.currentTimeMillis() - startedAt
             if (text.isBlank()) {
                 LocalModelResult(false, "模型已加载，但没有生成任何内容")

@@ -11,15 +11,30 @@ import org.nehuatl.llamacpp.LlamaAndroid
 import org.nehuatl.llamacpp.LlamaHelper
 
 /**
- * 本地大模型的底层引擎。两种实现：
- * - [StockLlamaBackend]：库自带的 LlamaHelper，线程数由库决定（n_threads=0，自动）。
- * - [ThreadedLlamaBackend]：自己接管加载流程，可以指定线程数。
+ * 设置页「生成风格」里用户自己调的采样参数。
+ * 没打开"自定义"时不用它（传 null），生成参数完全由底层库的默认值决定。
  *
- * 线程数选"自动"时走前者（和以前完全一样），手动指定线程数时走后者。
+ * @property temperature 温度：越高越活泼、越跳脱，越低越保守、越稳
+ * @property topP 只在累计概率达到 topP 的候选词里挑：越低越只选最稳的词
+ * @property repeatPenalty 重复惩罚：大于 1 会抑制重复用词（如抄上一轮原话），太高会让话变别扭
+ */
+internal data class LocalSampling(
+    val temperature: Float,
+    val topP: Float,
+    val repeatPenalty: Float
+)
+
+/**
+ * 本地大模型的底层引擎。两种实现：
+ * - [StockLlamaBackend]：库自带的 LlamaHelper，线程数由库决定（n_threads=0，自动）；不能指定采样参数。
+ * - [ThreadedLlamaBackend]：自己接管加载流程，可以指定线程数和采样参数。
+ *
+ * 线程数选"自动"且没打开自定义采样参数时走前者（和以前完全一样），其余情况走后者。
  */
 internal interface LlamaBackend {
     fun load(path: String, contextLength: Int, onLoaded: (Long) -> Unit)
-    fun predict(prompt: String)
+    /** @param sampling 自定义采样参数；null = 用库的默认值（[StockLlamaBackend] 只会收到 null） */
+    fun predict(prompt: String, sampling: LocalSampling?)
     fun abort()
     fun release()
 }
@@ -29,7 +44,7 @@ internal class StockLlamaBackend(private val helper: LlamaHelper) : LlamaBackend
         helper.load(path = path, contextLength = contextLength) { id -> onLoaded(id) }
     }
 
-    override fun predict(prompt: String) {
+    override fun predict(prompt: String, sampling: LocalSampling?) {
         helper.predict(prompt)
     }
 
@@ -122,7 +137,7 @@ internal class ThreadedLlamaBackend(
         events.tryEmit(LlamaHelper.LLMEvent.Ongoing(token, tokenCount))
     }
 
-    override fun predict(prompt: String) {
+    override fun predict(prompt: String, sampling: LocalSampling?) {
         val context = currentContext
         if (context == null) {
             events.tryEmit(LlamaHelper.LLMEvent.Error("Model was not loaded yet"))
@@ -135,6 +150,12 @@ internal class ThreadedLlamaBackend(
             "prompt" to prompt,
             "emit_partial_completion" to true
         )
+        if (sampling != null) {
+            // 参数名沿用 llama.rn 的写法（这个库的原型）；值用 Double，和加载参数表里的写法一致
+            params["temperature"] = sampling.temperature.toDouble()
+            params["top_p"] = sampling.topP.toDouble()
+            params["penalty_repeat"] = sampling.repeatPenalty.toDouble()
+        }
         completionJob = scope.launch {
             events.tryEmit(LlamaHelper.LLMEvent.Started(prompt))
             try {

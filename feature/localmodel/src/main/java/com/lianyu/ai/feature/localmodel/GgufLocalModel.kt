@@ -42,11 +42,12 @@ class GgufLocalModel(context: Context) {
 
     // 卸载后丢弃旧实例、下次加载时新建一个：
     // 库文档只说明 release() 用于清理，没有说明释放后能否继续复用同一个实例。
-    // 线程数选"自动"(0) 时用库自带的 LlamaHelper；手动指定线程数时用我们自己的实现（见 LlamaBackend.kt）。
+    // 线程数选"自动"(0) 且没打开自定义采样参数时用库自带的 LlamaHelper；
+    // 手动指定线程数或打开了自定义采样参数时用我们自己的实现（见 LlamaBackend.kt）。
     @Volatile private var backend: LlamaBackend? = null
-    private fun obtainBackend(threads: Int): LlamaBackend =
+    private fun obtainBackend(threads: Int, threaded: Boolean): LlamaBackend =
         backend ?: (
-            if (threads > 0) {
+            if (threads > 0 || threaded) {
                 ThreadedLlamaBackend(appContext.contentResolver, scope, llmFlow, threads)
             } else {
                 StockLlamaBackend(LlamaHelper(appContext.contentResolver, scope, llmFlow))
@@ -56,6 +57,7 @@ class GgufLocalModel(context: Context) {
     @Volatile private var loadedUri: String? = null
     @Volatile private var loadedContextLength: Int = -1
     @Volatile private var loadedThreads: Int = -1
+    @Volatile private var loadedThreaded: Boolean = false
     @Volatile private var loadMs: Long = 0L
 
     /** 当前真实状态，供设置页显示。 */
@@ -74,6 +76,7 @@ class GgufLocalModel(context: Context) {
         loadedUri = null
         loadedContextLength = -1
         loadedThreads = -1
+        loadedThreaded = false
         loadMs = 0L
         if (h != null) {
             runCatching { h.abort() }
@@ -94,20 +97,24 @@ class GgufLocalModel(context: Context) {
      * 调用方必须已持有 generateMutex。
      * @return true 表示这次真的执行了加载；false 表示已经是加载好的状态。
      */
-    private suspend fun ensureLoaded(modelUri: String, contextLength: Int): Boolean {
+    private suspend fun ensureLoaded(modelUri: String, contextLength: Int, sampling: LocalSampling?): Boolean {
         val wantedThreads = PerfPrefs.llmThreads(appContext)
-        if (loadedUri == modelUri && loadedContextLength == contextLength && loadedThreads == wantedThreads) {
+        // 要自定义采样参数就必须用 ThreadedLlamaBackend（库自带的那个不能传），所以从关到开/从开到关要重新加载一次
+        val wantedThreaded = wantedThreads > 0 || sampling != null
+        if (loadedUri == modelUri && loadedContextLength == contextLength && loadedThreads == wantedThreads &&
+            loadedThreaded == wantedThreaded
+        ) {
             logD("ensureLoaded: already loaded with same contextLength, skip. uri=$modelUri")
             return false
         }
         if (loadedUri != null) {
-            // 换了模型、上下文长度或线程数：先释放旧的，避免两份模型同时占内存
+            // 换了模型、上下文长度、线程数或引擎类型：先释放旧的，避免两份模型同时占内存
             logD("ensureLoaded: params changed, releasing old context first")
             releaseNative()
         }
         val startedAt = System.currentTimeMillis()
         status = LocalModelStatus.Loading(startedAt)
-        logD("ensureLoaded: begin load, uri=$modelUri, contextLength=$contextLength, threads=$wantedThreads(0=自动)")
+        logD("ensureLoaded: begin load, uri=$modelUri, contextLength=$contextLength, threads=$wantedThreads(0=自动), 自定义采样=${sampling != null}")
 
         // load() 的回调只在成功时触发，失败没有回调：
         // 一方面监听引擎的 Error 事件，另一方面设置超时，保证不会无限等待。
@@ -124,7 +131,7 @@ class GgufLocalModel(context: Context) {
                         }
                     }
                     cont.invokeOnCancellation { errorJob.cancel() }
-                    obtainBackend(wantedThreads).load(modelUri, contextLength) { id ->
+                    obtainBackend(wantedThreads, wantedThreaded).load(modelUri, contextLength) { id ->
                         logD("ensureLoaded: load callback fired, id=$id")
                         errorJob.cancel()
                         if (cont.isActive) cont.resume(true)
@@ -141,6 +148,7 @@ class GgufLocalModel(context: Context) {
                 loadedUri = modelUri
                 loadedContextLength = contextLength
                 loadedThreads = wantedThreads
+                loadedThreaded = wantedThreaded
                 loadMs = System.currentTimeMillis() - startedAt
                 status = LocalModelStatus.Loaded(contextLength, loadMs)
                 logD("ensureLoaded: loaded in ${loadMs}ms")
@@ -152,8 +160,8 @@ class GgufLocalModel(context: Context) {
     }
 
     /** 加载模型。@return true 表示这次真的执行了加载。失败抛异常。 */
-    suspend fun load(modelUri: String, contextLength: Int): Boolean =
-        generateMutex.withLock { ensureLoaded(modelUri, contextLength) }
+    suspend fun load(modelUri: String, contextLength: Int, sampling: LocalSampling? = null): Boolean =
+        generateMutex.withLock { ensureLoaded(modelUri, contextLength, sampling) }
 
     /** 卸载模型释放内存。正在生成时会等这一条结束。 */
     suspend fun unload() {
@@ -167,7 +175,8 @@ class GgufLocalModel(context: Context) {
         modelUri: String,
         systemPrompt: String,
         userPrompt: String,
-        contextLength: Int = 8192
+        contextLength: Int = 8192,
+        sampling: LocalSampling? = null
     ): String {
         val chatMlPrompt = buildString {
             if (systemPrompt.isNotBlank()) {
@@ -188,7 +197,7 @@ class GgufLocalModel(context: Context) {
         }
         logD("generate: called, chatMlPrompt.length=${chatMlPrompt.length}")
         return generateMutex.withLock {
-            ensureLoaded(modelUri, contextLength)
+            ensureLoaded(modelUri, contextLength, sampling)
             logD("generate: ensureLoaded returned, about to predict")
             status = LocalModelStatus.Generating(loadedContextLength, loadMs)
             try {
@@ -226,7 +235,7 @@ class GgufLocalModel(context: Context) {
                     }
                     cont.invokeOnCancellation { collectJob.cancel() }
                     logD("generate: calling llamaHelper.predict()")
-                    scope.launch { obtainBackend(loadedThreads.coerceAtLeast(0)).predict(chatMlPrompt) }
+                    scope.launch { obtainBackend(loadedThreads.coerceAtLeast(0), loadedThreaded).predict(chatMlPrompt, sampling) }
                 }
             } finally {
                 if (loadedUri != null) {
