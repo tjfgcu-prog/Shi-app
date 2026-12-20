@@ -70,6 +70,11 @@ object CrispAsrTtsEngine {
         val totalBytes: Long = 0L,
         val loading: Boolean = false,
         val loaded: Boolean = false,
+        /**
+         * 正在合成语音（引擎锁被占着）。合成期间卸载、删除、换文件都要排队等它做完，
+         * 设置页据此把这些控件置灰。合成超时被聊天放弃后，原生合成仍会继续算到结束，这个状态也会一直保持到真正结束。
+         */
+        val synthesizing: Boolean = false,
         val error: String? = null,
         /** 已保存的自定义音色参考录音原名；没有 = null */
         val voiceName: String? = null,
@@ -516,10 +521,23 @@ object CrispAsrTtsEngine {
 
     // ── 合成 ──
 
-    /** 合成一段文字，返回（单声道 PCM -1..1，采样率）。必须先 [load]。 */
-    suspend fun synthesize(text: String): Pair<FloatArray, Int> = mutex.withLock {
+    /**
+     * 依次合成几段文字，整个过程只拿一次引擎锁（中途不会被卸载/删除插进来）。
+     * 返回（每段各自的单声道 PCM -1..1，采样率）。必须先 [load]。
+     */
+    suspend fun synthesize(texts: List<String>): Pair<List<FloatArray>, Int> = mutex.withLock {
         val s = session ?: throw IllegalStateException("Breeze 模型未加载，请先在语音设置里打开开关")
         val lib = api ?: throw IllegalStateException("原生库未初始化")
+        _state.update { it.copy(synthesizing = true) }
+        try {
+            texts.map { synthesizeOneLocked(s, lib, it) } to sampleRate
+        } finally {
+            _state.update { it.copy(synthesizing = false) }
+        }
+    }
+
+    /** 合成一段文字。调用方必须已持有 [mutex]。 */
+    private fun synthesizeOneLocked(s: Pointer, lib: CrispAsrNative, text: String): FloatArray {
         val count = IntByReference(0)
         trimNativeLog()
         val logStart = nativeLogFile?.length() ?: 0L
@@ -541,7 +559,7 @@ object CrispAsrTtsEngine {
         }
         nativeLogTail(logStart).takeIf { it.isNotBlank() }?.let { AppLog.d("CrispASR", "合成 · 原生日志：$it") }
         try {
-            ptr.getFloatArray(0, count.value) to sampleRate
+            return ptr.getFloatArray(0, count.value)
         } finally {
             lib.crispasr_pcm_free(ptr)
         }

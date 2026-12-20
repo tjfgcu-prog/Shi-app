@@ -13,6 +13,9 @@ import kotlinx.coroutines.withContext
  * 流程：引擎已加载 → [CrispAsrTtsEngine.synthesize] 得到 PCM → [AudioPostProcess] 去静音/统一响度
  * → [LocalTtsWavWriter] 写 WAV。后面的流程和 [SherpaLocalTtsProvider] 一致，聊天页无需任何改动。
  *
+ * 文字超过 [TtsTextSplitter.BREEZE_MAX_CHARS] 字时先切成几段，各段依次合成（整个过程只占一次引擎锁），
+ * 每段各自后处理后首尾相接，仍写成一个 WAV——聊天里的长气泡手动重试、编辑后重新合成都靠这个。
+ *
  * 暂不支持：语速覆盖（Breeze 没有语速参数）、sid 音色（单音色）。
  */
 class CrispAsrTtsProvider : TtsProviderInterface {
@@ -35,10 +38,16 @@ class CrispAsrTtsProvider : TtsProviderInterface {
                 return@withContext null
             }
             val startedAt = System.currentTimeMillis()
-            val (pcm, sampleRate) = CrispAsrTtsEngine.synthesize(text)
+            val pieces = TtsTextSplitter.split(text, TtsTextSplitter.BREEZE_MAX_CHARS)
+            val (pcmPieces, sampleRate) = CrispAsrTtsEngine.synthesize(pieces)
             val cost = System.currentTimeMillis() - startedAt
 
-            val processed = AudioPostProcess.process(pcm, sampleRate)
+            // 每段各自去静音、统一响度（头尾各留一点空白，接起来自然有停顿），再首尾相接
+            val processed = if (pcmPieces.size == 1) {
+                AudioPostProcess.process(pcmPieces[0], sampleRate)
+            } else {
+                pcmPieces.map { AudioPostProcess.process(it, sampleRate) }.reduce { acc, piece -> acc + piece }
+            }
             val outputFile = VoiceAudioStore.newFile(context, "breeze", "wav")
             LocalTtsWavWriter.writePcmToWav(processed, sampleRate, outputFile)
             VoiceWaveform.write(outputFile.absolutePath, VoiceWaveform.fromSamples(processed))
@@ -46,7 +55,7 @@ class CrispAsrTtsProvider : TtsProviderInterface {
 
             SecureLog.i(
                 TAG,
-                "Breeze 合成成功 字数=${text.length} 时长=${"%.2f".format(pcm.size / sampleRate.toFloat())}s 耗时=${cost}ms"
+                "Breeze 合成成功 字数=${text.length} 段数=${pieces.size} 时长=${"%.2f".format(processed.size / sampleRate.toFloat())}s 耗时=${cost}ms"
             )
             lastError = null
             outputFile.absolutePath
