@@ -895,7 +895,126 @@ private fun GgufLocalModelSection(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+
+        // 卡片3：生成风格（采样参数）。关闭 = 用模型库的默认值；打开后可以自己调，下次生成回复时生效
+        var samplingCustom by remember { mutableStateOf(prefs.getBoolean("gguf_sampling_custom", false)) }
+        var temperature by remember { mutableFloatStateOf(prefs.getFloat("gguf_temperature", 0.7f)) }
+        var topP by remember { mutableFloatStateOf(prefs.getFloat("gguf_top_p", 0.9f)) }
+        var repeatPenalty by remember { mutableFloatStateOf(prefs.getFloat("gguf_repeat_penalty", 1.1f)) }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "生成风格（采样参数）",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = textPrimaryColor
+                    )
+                    Text(
+                        text = "关闭时用模型库的默认值。打开后可以自己调：改完下次生成回复时生效，无需重启；" +
+                            "第一次从关到开（或从开到关）会重新加载一次模型。",
+                        fontSize = 11.sp,
+                        color = textSecondaryColor
+                    )
+                }
+                Switch(
+                    checked = samplingCustom,
+                    onCheckedChange = {
+                        samplingCustom = it
+                        prefs.edit().putBoolean("gguf_sampling_custom", it).commit()
+                    }
+                )
+            }
+            if (samplingCustom) {
+                SamplingSliderRow(
+                    title = "温度",
+                    hint = "越高越活泼、越跳脱，越低越保守、越稳",
+                    value = temperature,
+                    range = 0.1f..1.5f,
+                    step = 0.05f,
+                    textPrimaryColor = textPrimaryColor,
+                    textSecondaryColor = textSecondaryColor,
+                    onValueChange = { temperature = it },
+                    onValueChangeFinished = { prefs.edit().putFloat("gguf_temperature", temperature).commit() }
+                )
+                SamplingSliderRow(
+                    title = "top_p",
+                    hint = "越低越只选最稳的词，越高越敢用冷门词",
+                    value = topP,
+                    range = 0.5f..1.0f,
+                    step = 0.05f,
+                    textPrimaryColor = textPrimaryColor,
+                    textSecondaryColor = textSecondaryColor,
+                    onValueChange = { topP = it },
+                    onValueChangeFinished = { prefs.edit().putFloat("gguf_top_p", topP).commit() }
+                )
+                SamplingSliderRow(
+                    title = "重复惩罚",
+                    hint = "大于 1 会抑制重复用词（比如抄上一轮的原话），太高会让话变别扭",
+                    value = repeatPenalty,
+                    range = 1.0f..1.3f,
+                    step = 0.01f,
+                    textPrimaryColor = textPrimaryColor,
+                    textSecondaryColor = textSecondaryColor,
+                    onValueChange = { repeatPenalty = it },
+                    onValueChangeFinished = { prefs.edit().putFloat("gguf_repeat_penalty", repeatPenalty).commit() }
+                )
+                TextButton(
+                    onClick = {
+                        samplingCustom = false
+                        temperature = 0.7f
+                        topP = 0.9f
+                        repeatPenalty = 1.1f
+                        prefs.edit()
+                            .putBoolean("gguf_sampling_custom", false)
+                            .putFloat("gguf_temperature", 0.7f)
+                            .putFloat("gguf_top_p", 0.9f)
+                            .putFloat("gguf_repeat_penalty", 1.1f)
+                            .commit()
+                    }
+                ) { Text("恢复默认（关闭自定义，滑条回到 0.7 / 0.9 / 1.1）", fontSize = 12.sp) }
+            }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+/** 一行滑条：标题 + 当前值 + 滑条 + 说明。拖动时只改界面上的值，松手才存。 */
+@Composable
+private fun SamplingSliderRow(
+    title: String,
+    hint: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+    textPrimaryColor: Color,
+    textSecondaryColor: Color,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 13.sp, color = textPrimaryColor, modifier = Modifier.weight(1f))
+            Text("%.2f".format(value), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = textPrimaryColor)
+        }
+        Slider(
+            value = value,
+            onValueChange = { onValueChange(kotlin.math.round(it / step) * step) },
+            valueRange = range,
+            steps = kotlin.math.round((range.endInclusive - range.start) / step).toInt() - 1,
+            onValueChangeFinished = onValueChangeFinished
+        )
+        Text(hint, fontSize = 11.sp, color = textSecondaryColor)
     }
 }
 // ==================== Reused Components (unchanged logic) ====================

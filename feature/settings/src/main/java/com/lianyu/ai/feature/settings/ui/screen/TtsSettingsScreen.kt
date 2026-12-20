@@ -526,7 +526,8 @@ private fun BreezeModeCard(
     }
 
     val copying = state.copyingLabel != null
-    val busy = copying || state.loading
+    // 合成语音期间引擎锁被占着，卸载/删除/换文件都要排队等（点了也没反应），所以一并置灰
+    val busy = copying || state.loading || state.synthesizing
     val copiedMb = state.copiedBytes / 1024 / 1024
     val totalMb = state.totalBytes / 1024 / 1024
 
@@ -541,6 +542,7 @@ private fun BreezeModeCard(
                 PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f)
             )
             state.loading -> Triple("正在加载模型到内存…（可能要几十秒）", PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f))
+            state.synthesizing -> Triple("正在合成……（完成前不能更换文件、卸载或删除）", PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f))
             state.error != null -> Triple("失败: ${state.error}", PetalError, PetalError.copy(alpha = 0.1f))
             state.loaded -> Triple("已加载 · ${state.backend ?: "Breeze TTS 2"}", PetalGreen, PetalGreen.copy(alpha = 0.12f))
             state.filesReady -> Triple("文件已就绪 · 打开下面的开关加载", PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f))
@@ -550,7 +552,7 @@ private fun BreezeModeCard(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(statusBg).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (copying || state.loading) {
+            if (copying || state.loading || state.synthesizing) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), color = statusColor, strokeWidth = 2.dp)
                 Spacer(Modifier.width(10.dp))
             }
@@ -589,7 +591,7 @@ private fun BreezeModeCard(
             }
             Switch(
                 checked = state.loaded || state.loading,
-                enabled = state.filesReady && !copying && !state.loading,
+                enabled = state.filesReady && !busy,
                 onCheckedChange = { on ->
                     if (on) CrispAsrTtsEngine.load(context) else CrispAsrTtsEngine.unload()
                 }
