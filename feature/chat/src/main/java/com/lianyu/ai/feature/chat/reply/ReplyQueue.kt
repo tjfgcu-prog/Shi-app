@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
  * - 文字消息：收到第一条后开 [TimeoutBudgets.CHAT_VM_BATCH_WINDOW_MS] 的合并窗口，窗口内连发的合成一批。
  * - 追问：回复完成后登记，等一小会儿；期间来了新消息就作废，一直没有新消息才发。
  * - 重新生成：队列里还有没做完的回合（含合并窗口、追问生成中）时拒绝，界面这时也是置灰的。
+ * - 撤回：还在排队（含合并窗口）的用户消息被撤回后，处理回合时跳过它；一条都不剩就整个回合不跑。
  *
  * 真正干活的代码（拼提示词、调模型、分段发送……）仍在聊天页那边，通过 [Worker] 交给队列调用；
  * 每个聊天页进来时 [attach] 登记自己，队列处理下一个回合时总是用最新登记的那份。
@@ -84,7 +85,7 @@ object ReplyQueue {
         val channel = Channel<Item>(capacity = CAPACITY)
         val state = MutableStateFlow(LaneState())
 
-        /** 保护下面的 [pending] 和 [followUpRunning]。 */
+        /** 保护下面的 [pending]、[followUpRunning] 和 [recalled]。 */
         val lock = Any()
 
         @Volatile
@@ -98,6 +99,9 @@ object ReplyQueue {
         var pending = 0
 
         var followUpRunning = false
+
+        /** 排队期间被撤回的用户消息编号；队伍空下来就清空。 */
+        val recalled = HashSet<Long>()
     }
 
     private val scope = CoroutineScope(
@@ -135,6 +139,14 @@ object ReplyQueue {
     /** 重新生成入队。队列里还有没做完的回合时返回 false（不排队，界面上这时也是置灰的）。 */
     fun submitRegenerate(companionId: Long, target: ChatMessage): Boolean =
         enqueue(lane(companionId), Item.Regenerate(target), rejectIfBusy = true)
+
+    /** 用户撤回了一条消息：它如果还在排队，处理回合时会被跳过。已经开始生成的回合拦不住。 */
+    fun discard(companionId: Long, messageId: Long) {
+        val lane = lane(companionId)
+        synchronized(lane.lock) {
+            if (lane.pending > 0) lane.recalled.add(messageId)
+        }
+    }
 
     fun setTyping(companionId: Long, typing: Boolean) {
         lane(companionId).state.update { it.copy(typing = typing) }
@@ -277,8 +289,15 @@ object ReplyQueue {
         val subBatches = batch.chunked(ChatConstants.MESSAGE_BATCH_MAX_SIZE)
         for ((index, sub) in subBatches.withIndex()) {
             if (index > 0) delay(SUB_BATCH_GAP_MS)
-            log("处理文字回合 companion=${lane.companionId} 子批次=${index + 1}/${subBatches.size} 条数=${sub.size}")
-            runTurn(lane, sub.size) { it.replyToText(sub) }
+            // 排队期间被撤回的消息不再回复；整批都撤回了就不跑这个回合
+            val live = synchronized(lane.lock) { sub.filter { it.messageId !in lane.recalled } }
+            if (live.isEmpty()) {
+                log("整批消息都已撤回，跳过 companion=${lane.companionId} 条数=${sub.size}")
+                finishItems(lane, sub.size)
+                continue
+            }
+            log("处理文字回合 companion=${lane.companionId} 子批次=${index + 1}/${subBatches.size} 条数=${live.size}")
+            runTurn(lane, sub.size) { it.replyToText(live) }
         }
         return carry
     }
@@ -300,10 +319,16 @@ object ReplyQueue {
             SecureLog.e(TAG, "回合处理失败 companion=${lane.companionId}", e)
         } finally {
             lane.state.update { it.copy(typing = false, summarizing = false, regenerating = false) }
-            synchronized(lane.lock) {
-                lane.pending -= items
-                publishBusyLocked(lane)
-            }
+            finishItems(lane, items)
+        }
+    }
+
+    /** 这几条已处理完（或被跳过）：把条数扣掉，队伍空了就清掉撤回记录。 */
+    private fun finishItems(lane: Lane, items: Int) {
+        synchronized(lane.lock) {
+            lane.pending -= items
+            if (lane.pending == 0) lane.recalled.clear()
+            publishBusyLocked(lane)
         }
     }
 }
