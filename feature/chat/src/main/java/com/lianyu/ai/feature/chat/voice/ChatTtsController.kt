@@ -41,12 +41,12 @@ class ChatTtsController(
         isVoiceReplyEnabled() && ttsService.getCurrentProvider() == TtsProvider.BREEZE
 
     /**
-     * 当前语音引擎一条语音最多允许合成多久（从真正开始合成算起）。
-     * Breeze（3B 参数）在手机上很慢，而且重启 App 后第一条还要先加载模型，给足时间；
-     * 其它引擎在 LLM 同时推理（如摘要）时也可能很慢，10 秒太短 → 60 秒。
+     * 当前语音引擎合成这段文字最多允许多久（从真正开始合成算起）。
+     * Breeze（3B 参数）在手机上很慢，合成时间跟字数成正比，而且重启 App 后第一条还要先加载模型，
+     * 所以按字数算（见 [breezeSynthTimeoutMs]）；其它引擎在 LLM 同时推理（如摘要）时也可能很慢，10 秒太短 → 60 秒。
      */
-    fun synthTimeoutMs(): Long =
-        if (ttsService.getCurrentProvider() == TtsProvider.BREEZE) BREEZE_SYNTH_TIMEOUT_MS else LOCAL_SYNTH_TIMEOUT_MS
+    fun synthTimeoutMs(textLength: Int): Long =
+        if (ttsService.getCurrentProvider() == TtsProvider.BREEZE) breezeSynthTimeoutMs(textLength) else LOCAL_SYNTH_TIMEOUT_MS
 
     /**
      * 合成一段语音回复。同一时间只合成一条（共用一把引擎锁，聊天语音和详情页"试听"互相排队）。
@@ -70,7 +70,7 @@ class ChatTtsController(
 
         val path = try {
             // 串行：超时只从轮到自己、真正开始合成时算起
-            val timeoutMs = synthTimeoutMs()
+            val timeoutMs = synthTimeoutMs(cleaned.length)
             synthMutex.withLock {
                 if (!beforeSynthesize()) return@withLock null
                 withTimeoutOrNull(timeoutMs) { ttsService.synthesize(cleaned, null, speed, sid) }
@@ -104,6 +104,18 @@ class ChatTtsController(
     private companion object {
         val synthMutex = Mutex()
         const val LOCAL_SYNTH_TIMEOUT_MS = 60_000L
-        const val BREEZE_SYNTH_TIMEOUT_MS = 240_000L
     }
 }
+
+private const val BREEZE_SYNTH_BASE_TIMEOUT_MS = 60_000L
+private const val BREEZE_SYNTH_PER_CHAR_TIMEOUT_MS = 9_000L
+private const val BREEZE_SYNTH_MAX_TIMEOUT_MS = 900_000L
+
+/**
+ * Breeze 合成一段文字的超时：基础 60 秒 + 每个字 9 秒，封顶 15 分钟。
+ * 实测这台手机上每个字约 2~8 秒（慢的时候 76 字要 10 分钟），固定 240 秒会让长一点的文字必定失败，
+ * 而放弃之后原生合成还会白算到结束、一直占着引擎。
+ */
+internal fun breezeSynthTimeoutMs(textLength: Int): Long =
+    (BREEZE_SYNTH_BASE_TIMEOUT_MS + BREEZE_SYNTH_PER_CHAR_TIMEOUT_MS * textLength.coerceAtLeast(0))
+        .coerceAtMost(BREEZE_SYNTH_MAX_TIMEOUT_MS)

@@ -196,7 +196,7 @@ object VoiceSynthQueue {
      * 如果引擎一直被前一条占着，这一条在"等引擎"阶段同样最多等一个兜底时长，之后也会标记失败。
      */
     private suspend fun synthesizeWithWatchdog(task: Task): Pair<String, Int>? {
-        val timeoutMs = task.controller.synthTimeoutMs()
+        val timeoutMs = task.controller.synthTimeoutMs(task.text.length)
         val started = CompletableDeferred<Unit>()
         val abandoned = AtomicBoolean(false)
 
