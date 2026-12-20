@@ -79,7 +79,7 @@ class ChatContextResolver(
         return chatRepository.getRecentMessagesSync(companionId, shortLimit).filterDecrypted()
     }
 
-    /** 清空指定 companion 的上下文缓存；退出聊天时调用 */
+    /** 清空指定 companion 的上下文缓存；退出聊天、编辑/撤回/重新生成删除消息时调用 */
     fun clearCache(companionId: Long) {
         synchronized(cacheLock) {
             contextCache.remove(companionId)
