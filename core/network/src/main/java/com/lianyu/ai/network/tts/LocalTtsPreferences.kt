@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.lianyu.ai.common.withIoRetry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -37,7 +38,8 @@ data class LocalTtsPreferencesState(
  */
 class LocalTtsPreferences(private val context: Context) {
 
-    private val dataStore = context.applicationContext.localTtsDataStore
+    // 包一层容错（见 withIoRetry）：文件第一次创建的瞬间读写撞在一起不会再让 App 闪退
+    private val dataStore = context.applicationContext.localTtsDataStore.withIoRetry()
     private val selectedModelIdKey = stringPreferencesKey("selected_model_id")
 
     val selectedModelId: Flow<String> = dataStore.data.map { prefs ->
