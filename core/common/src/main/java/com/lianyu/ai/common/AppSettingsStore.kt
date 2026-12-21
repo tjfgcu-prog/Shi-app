@@ -16,7 +16,8 @@ private val Context.appSettingsDataStore: DataStore<Preferences> by preferencesD
 
 class AppSettingsStore(context: Context) {
 
-    private val dataStore = context.applicationContext.appSettingsDataStore
+    // 包一层容错（见 withIoRetry）：文件第一次创建的瞬间读写撞在一起不会再让 App 闪退
+    private val dataStore = context.applicationContext.appSettingsDataStore.withIoRetry()
 
     private companion object {
         private val CONTEXT_LIMIT_KEY = intPreferencesKey("context_message_limit")

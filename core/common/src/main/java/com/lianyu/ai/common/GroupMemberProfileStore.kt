@@ -42,7 +42,14 @@ private object GroupMemberProfileDataStoreProvider {
 
     private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = NAME)
 
-    fun get(context: Context): DataStore<Preferences> = context.applicationContext.dataStore
+    // 包一层容错（见 withIoRetry）：文件第一次创建的瞬间读写撞在一起不会再让 App 闪退
+    @Volatile
+    private var instance: DataStore<Preferences>? = null
+
+    fun get(context: Context): DataStore<Preferences> =
+        instance ?: synchronized(this) {
+            instance ?: context.applicationContext.dataStore.withIoRetry().also { instance = it }
+        }
 }
 
 /**
