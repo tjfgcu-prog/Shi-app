@@ -244,7 +244,9 @@ fun ChatScreen(
 
     // Per-companion chat settings
     val settingsStore = remember { ChatDetailSettingsStore(context) }
-    val detailSettings by settingsStore.settingsFlow(companionId).collectAsState(initial = com.lianyu.ai.feature.chat.data.CompanionChatDetailSettings())
+    // 数据流要 remember：写在 collectAsState 里每次重组都会换一个新的流，旧的被取消、新的重新去读文件
+    val detailSettingsFlow = remember(companionId) { settingsStore.settingsFlow(companionId) }
+    val detailSettings by detailSettingsFlow.collectAsState(initial = com.lianyu.ai.feature.chat.data.CompanionChatDetailSettings())
 
     LaunchedEffect(Unit) {
         ReadStatusManager.markAsRead(context, companionId)

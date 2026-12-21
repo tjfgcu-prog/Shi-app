@@ -62,7 +62,9 @@ fun RoleplaySettingsScreen(
     val scope = rememberCoroutineScope()
     val store = remember { ChatDetailSettingsStore(context) }
     // 设置读出来之前是 null：这一瞬间什么都不画，避免先闪一下默认值 / "还没有开启"的提示再跳成真实值
-    val loadedSettings by store.settingsFlow(companionId).collectAsState(initial = null)
+    // 数据流要 remember：写在 collectAsState 里每次重组都会换一个新的流，旧的被取消、新的重新去读文件
+    val settingsFlow = remember(companionId) { store.settingsFlow(companionId) }
+    val loadedSettings by settingsFlow.collectAsState(initial = null)
     val settings = loadedSettings
 
     var companionName by remember { mutableStateOf("") }

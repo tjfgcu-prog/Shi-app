@@ -89,9 +89,12 @@ fun ChatDetailScreen(
     )
     val companionData by viewModel.companionData.collectAsState()
     val previewingVoice by viewModel.previewingVoice.collectAsState()
-    val settings by store.settingsFlow(companionId).collectAsState(initial = com.lianyu.ai.feature.chat.data.CompanionChatDetailSettings())
+    // 数据流要 remember：写在 collectAsState 里每次重组都会换一个新的流，旧的被取消、新的重新去读文件
+    val settingsFlow = remember(companionId) { store.settingsFlow(companionId) }
+    val settings by settingsFlow.collectAsState(initial = com.lianyu.ai.feature.chat.data.CompanionChatDetailSettings())
     val appSettingsStore = remember { AppSettingsStore(context) }
-    val innerThoughtEnabled by appSettingsStore.innerThoughtEnabledFlow(companionId).collectAsState(initial = false)
+    val innerThoughtFlow = remember(companionId) { appSettingsStore.innerThoughtEnabledFlow(companionId) }
+    val innerThoughtEnabled by innerThoughtFlow.collectAsState(initial = false)
     // 全局 AI 模式：本地模式没有表情包功能，详情页不显示「表情包」设置
     val aiModeLocal by appSettingsStore.aiModeLocalFlow.collectAsState(initial = true)
 
