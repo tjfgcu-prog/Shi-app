@@ -35,7 +35,6 @@ dependencies {
     
     // SQLCipher: zetetic not in repos
     // TODO: Add SQLCipher repo
-    testImplementation(libs.junit)
 }
 
 // Room SQLite verifier needs a temp dir with executable permissions.
