@@ -16,12 +16,17 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
@@ -38,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lianyu.ai.network.tts.*
@@ -504,20 +510,6 @@ private fun BreezeModeCard(
     val state by CrispAsrTtsEngine.state.collectAsState()
     LaunchedEffect(Unit) { CrispAsrTtsEngine.refresh(context) }
 
-    // 自定义音色：文字稿 + 同意确认；picker 回调里读到的永远是最新值
-    var refText by remember { mutableStateOf("") }
-    var consent by remember { mutableStateOf(false) }
-    // 音色保存后整个表单会隐藏；删除音色后表单重新出现时必须是空白，并且要重新勾选同意（同意是针对每一段声音的）
-    LaunchedEffect(state.voiceName) {
-        if (state.voiceName == null) {
-            refText = ""
-            consent = false
-        }
-    }
-    val voicePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) CrispAsrTtsEngine.importVoice(context, uri, refText, consent)
-    }
-
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) CrispAsrTtsEngine.startImport(context, uri, CrispAsrTtsEngine.Kind.MODEL)
     }
@@ -611,13 +603,83 @@ private fun BreezeModeCard(
 
         HorizontalDivider(color = textSecondaryColor.copy(alpha = 0.15f))
 
-        // ── 自定义音色 ──
-        // 还没有音色：显示上传表单；已经设置好：表单隐藏，只显示当前音色和「删除」，删除后表单重新出现
-        if (state.voiceName == null) {
-            Text("自定义音色（可选）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = textPrimaryColor)
+        // ── 音色库 ──
+        BreezeVoiceLibrary(state, busy, context, textPrimaryColor, textSecondaryColor)
+
+        Text(
+            "需要同时导入两个 GGUF 文件。模型约 3GB，加载后占用大量内存，" +
+                "和本地聊天模型一起开可能被系统杀掉进程。Breeze 模型仅限非商业使用。",
+            fontSize = 12.sp, color = textSecondaryColor
+        )
+    }
+}
+
+/**
+ * 音色库：可以添加多个参考录音。点一张卡片就选定它——选定的就是所有角色默认的 Breeze 音色，页面的"试听"也用它。
+ * 角色详情页可以给单个角色另选。
+ */
+@Composable
+private fun BreezeVoiceLibrary(
+    state: CrispAsrTtsEngine.State,
+    busy: Boolean,
+    context: Context,
+    textPrimaryColor: Color,
+    textSecondaryColor: Color
+) {
+    var showForm by remember { mutableStateOf(false) }
+    var refText by remember { mutableStateOf("") }
+    var consent by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<CrispAsrTtsEngine.BreezeVoice?>(null) }
+    // 添加成功（数量变了）后收起表单、清空内容；同意是针对每一段声音的，下一次要重新勾选
+    LaunchedEffect(state.voices.size) {
+        showForm = false
+        refText = ""
+        consent = false
+    }
+    val voicePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) CrispAsrTtsEngine.importVoice(context, uri, refText, consent)
+    }
+
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("音色库", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = textPrimaryColor)
+        Text(
+            if (state.voices.isEmpty()) {
+                "还没有添加音色，现在用的是模型自带的声音。"
+            } else {
+                "点一下选定：选定的就是所有角色的默认音色，下面的\"试听\"也用它。角色详情页可以另选。"
+            },
+            fontSize = 12.sp, color = textSecondaryColor
+        )
+        if (state.voices.isNotEmpty() && state.selectedVoiceId == null) {
+            Text("未选定音色（当前用模型自带的声音）", fontSize = 12.sp, color = PetalPrimary)
+        }
+
+        state.voices.forEach { voice ->
+            BreezeVoiceCard(
+                voice = voice,
+                selected = voice.id == state.selectedVoiceId,
+                deleteEnabled = !busy,
+                textPrimaryColor = textPrimaryColor,
+                textSecondaryColor = textSecondaryColor,
+                onSelect = { CrispAsrTtsEngine.selectVoice(context, voice.id) },
+                onDelete = { pendingDelete = voice }
+            )
+        }
+
+        if (!showForm && state.voices.isNotEmpty()) {
+            OutlinedButton(
+                onClick = { showForm = true },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth().height(42.dp), shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("添加音色", fontSize = 13.sp)
+            }
+        } else {
             Text(
-                "上传一段已获得本人同意的录音，之后合成就一直用这个音色。" +
-                    "要求：WAV 格式，单人说话、干净无噪音，2–30 秒（5–15 秒效果最好），并填写录音的逐字文字稿。",
+                "上传一段已获得本人同意的录音。要求：WAV 格式，单人说话、干净无噪音，2–30 秒（5–15 秒效果最好），" +
+                    "并填写录音的逐字文字稿。添加后点它的卡片才会选定。",
                 fontSize = 12.sp, color = textSecondaryColor
             )
             OutlinedTextField(
@@ -642,30 +704,93 @@ private fun BreezeModeCard(
                 onClick = { voicePicker.launch(arrayOf("*/*")) },
                 enabled = !busy && consent && refText.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(42.dp), shape = RoundedCornerShape(14.dp)
-            ) { Text("选择参考录音（WAV）并保存", fontSize = 13.sp) }
-        } else {
-            Text(
-                "当前音色：${state.voiceName}（${"%.1f".format(state.voiceSeconds)} 秒）" +
-                    if (state.loaded && state.voiceActive) " · 使用中" else " · 加载模型后生效",
-                fontSize = 13.sp, color = textPrimaryColor
-            )
-            OutlinedButton(
-                onClick = { CrispAsrTtsEngine.deleteVoice(context) },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth().height(42.dp), shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, if (!busy) PetalError else textSecondaryColor.copy(alpha = 0.25f)),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = PetalError,
-                    disabledContentColor = textSecondaryColor.copy(alpha = 0.4f)
-                )
-            ) { Text("删除自定义音色（恢复默认音色）", fontSize = 13.sp) }
+            ) { Text("选择参考录音（WAV）并添加", fontSize = 13.sp) }
+            if (state.voices.isNotEmpty()) {
+                TextButton(onClick = { showForm = false }, modifier = Modifier.fillMaxWidth()) {
+                    Text("取消", fontSize = 13.sp)
+                }
+            }
         }
+    }
 
-        Text(
-            "需要同时导入两个 GGUF 文件。模型约 3GB，加载后占用大量内存，" +
-                "和本地聊天模型一起开可能被系统杀掉进程。Breeze 模型仅限非商业使用。",
-            fontSize = 12.sp, color = textSecondaryColor
+    pendingDelete?.let { voice ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除音色") },
+            text = { Text("删除「${voice.name}」？另选了它的角色会回到跟随默认。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    CrispAsrTtsEngine.deleteVoice(context, voice.id)
+                    pendingDelete = null
+                }) { Text("删除", color = PetalError) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
         )
+    }
+}
+
+/** 音色库里的一张卡片：点卡片选定，右侧删除。 */
+@Composable
+private fun BreezeVoiceCard(
+    voice: CrispAsrTtsEngine.BreezeVoice,
+    selected: Boolean,
+    deleteEnabled: Boolean,
+    textPrimaryColor: Color,
+    textSecondaryColor: Color,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) PetalPrimaryContainer.copy(alpha = 0.45f) else textSecondaryColor.copy(alpha = 0.06f))
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) PetalPrimary else textSecondaryColor.copy(alpha = 0.18f),
+                shape = shape
+            )
+            .clickable(onClick = onSelect)
+            .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(if (selected) PetalPrimary else PetalPrimary.copy(alpha = 0.15f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (selected) Icons.Filled.Check else Icons.Filled.GraphicEq,
+                contentDescription = if (selected) "已选定" else null,
+                tint = if (selected) Color.White else PetalPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                voice.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = textPrimaryColor,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${"%.1f".format(voice.seconds)} 秒 · ${voice.refText}", fontSize = 11.sp, color = textSecondaryColor,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (selected) {
+            Text("默认", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = PetalPrimary)
+        }
+        IconButton(onClick = onDelete, enabled = deleteEnabled) {
+            Icon(
+                Icons.Filled.Delete,
+                contentDescription = "删除音色",
+                tint = if (deleteEnabled) PetalError.copy(alpha = 0.8f) else textSecondaryColor.copy(alpha = 0.3f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
