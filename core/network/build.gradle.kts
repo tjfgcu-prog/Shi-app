@@ -47,5 +47,4 @@ dependencies {
     // JNA：直连 libcrispasr.so（Breeze TTS 本地合成）。必须用 @aar，里面自带 libjnidispatch.so
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
-    testImplementation(libs.junit)
 }
