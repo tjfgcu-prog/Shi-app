@@ -12,6 +12,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
+/** 当前角色单独设置的语音参数；某项为 null 表示沿用全局设置。 */
+data class CompanionVoiceOverride(
+    /** 本地 VITS 的音色编号 */
+    val sid: Int? = null,
+    /** 语速 */
+    val speed: Float? = null,
+    /** Breeze 音色库里另选的音色；null = 跟随语音页选定的 */
+    val breezeVoiceId: String? = null
+)
+
 /**
  * 聊天页语音回复控制器。
  * 唯一职责：把一段文本合成语音文件，返回 (文件路径, 时长秒)，
@@ -20,8 +30,7 @@ import java.io.File
 class ChatTtsController(
     private val ttsService: TtsService,
     private val configProvider: () -> ChatTtsConfig,
-    /** 当前角色单独设置的 (音色编号, 语速)；null 表示沿用全局设置 */
-    private val voiceOverrideProvider: suspend () -> Pair<Int?, Float?> = { null to null }
+    private val voiceOverrideProvider: suspend () -> CompanionVoiceOverride = { CompanionVoiceOverride() }
 ) {
     /** 是否开启语音回复模式 */
     fun isVoiceReplyEnabled(): Boolean = configProvider().mode == ChatTtsMode.VOICE_BAR
@@ -62,9 +71,9 @@ class ChatTtsController(
         beforeSynthesize: () -> Boolean = { true }
     ): Pair<String, Int>? {
         val cfg = configProvider()
-        val (companionSid, companionSpeed) = runCatching { voiceOverrideProvider() }.getOrDefault(null to null)
-        val sid = sidOverride ?: companionSid
-        val speed = speedOverride ?: companionSpeed
+        val companion = runCatching { voiceOverrideProvider() }.getOrDefault(CompanionVoiceOverride())
+        val sid = sidOverride ?: companion.sid
+        val speed = speedOverride ?: companion.speed
         val cleaned = TtsTextCleaner.clean(text, cfg.skipParentheses)
         if (cleaned.isBlank()) return null
 
@@ -73,7 +82,9 @@ class ChatTtsController(
             val timeoutMs = synthTimeoutMs(cleaned.length)
             synthMutex.withLock {
                 if (!beforeSynthesize()) return@withLock null
-                withTimeoutOrNull(timeoutMs) { ttsService.synthesize(cleaned, null, speed, sid) }
+                withTimeoutOrNull(timeoutMs) {
+                    ttsService.synthesize(cleaned, null, speed, sid, companion.breezeVoiceId)
+                }
             }
         } catch (e: Exception) {
             SecureLog.e("ChatTtsController", "synthesizeVoiceReply failed", e)
