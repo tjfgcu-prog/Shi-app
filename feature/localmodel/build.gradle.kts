@@ -25,5 +25,4 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     
     implementation("io.github.ljcamargo:llamacpp-kotlin:0.4.0")
-    testImplementation(libs.junit)
 }
