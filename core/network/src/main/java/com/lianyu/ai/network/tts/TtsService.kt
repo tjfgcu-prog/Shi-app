@@ -64,12 +64,14 @@ class TtsService(private val context: Context) {
     /**
      * @param speed 语速覆盖（角色单独设置），null = 用全局设置
      * @param localSid 本地 VITS 的音色编号覆盖（角色单独设置）；只在当前引擎是"本地"时生效
+     * @param breezeVoiceId 角色另选的 Breeze 音色（音色库编号），null = 跟随语音页选定的；只在当前引擎是 Breeze 时生效
      */
     suspend fun synthesize(
         text: String,
         voiceId: String? = null,
         speed: Float? = null,
-        localSid: Int? = null
+        localSid: Int? = null,
+        breezeVoiceId: String? = null
     ): String? = withContext(Dispatchers.IO) {
         try {
             if (currentProvider == TtsProvider.ANDROID && !androidTts.isInitialized()) {
@@ -79,7 +81,11 @@ class TtsService(private val context: Context) {
                 ?: throw IllegalStateException("Provider ${currentProvider.name} not initialized")
 
             SecureLog.d("TtsService", "Synthesizing text with ${currentProvider.displayName}, length=${text.length}")
-            val effectiveVoiceId = if (currentProvider == TtsProvider.LOCAL && localSid != null) "speaker_$localSid" else voiceId
+            val effectiveVoiceId = when {
+                currentProvider == TtsProvider.LOCAL && localSid != null -> "speaker_$localSid"
+                currentProvider == TtsProvider.BREEZE -> breezeVoiceId
+                else -> voiceId
+            }
             val result = provider.synthesize(context, text, effectiveVoiceId, speed)
 
             if (result != null) {

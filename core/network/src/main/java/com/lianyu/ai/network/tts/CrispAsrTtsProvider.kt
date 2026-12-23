@@ -39,7 +39,8 @@ class CrispAsrTtsProvider : TtsProviderInterface {
             }
             val startedAt = System.currentTimeMillis()
             val pieces = TtsTextSplitter.split(text, TtsTextSplitter.BREEZE_MAX_CHARS)
-            val (pcmPieces, sampleRate) = CrispAsrTtsEngine.synthesize(pieces)
+            // voiceId = 角色另选的音色库编号，null = 跟随语音页选定的
+            val (pcmPieces, sampleRate) = CrispAsrTtsEngine.synthesize(context, pieces, voiceId)
             val cost = System.currentTimeMillis() - startedAt
 
             // 每段各自去静音、统一响度（头尾各留一点空白，接起来自然有停顿），再首尾相接
