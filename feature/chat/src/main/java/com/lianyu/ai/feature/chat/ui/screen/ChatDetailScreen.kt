@@ -31,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 
 import androidx.compose.material3.Switch
@@ -40,6 +41,7 @@ import androidx.compose.material3.TextButton
 import kotlinx.coroutines.flow.first
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -61,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 
 import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
+import com.lianyu.ai.network.tts.CrispAsrTtsEngine
 import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.UserSelfProfile
 import com.lianyu.ai.database.repository.UserRepository
@@ -388,16 +392,23 @@ fun ChatDetailScreen(
             // 本角色语音
             SectionTitle("语音（本角色）")
             SettingsCard {
-                CompanionVoiceSettings(
-                    sid = settings.voiceSid,
-                    speed = settings.voiceSpeed,
-                    maxSid = maxSid,
-                    provider = ttsProvider,
-                    previewing = previewingVoice,
-                    onSidChange = { v -> scope.launch { store.updateSettings(companionId) { it.copy(voiceSid = v) } } },
-                    onSpeedChange = { v -> scope.launch { store.updateSettings(companionId) { it.copy(voiceSpeed = v) } } },
-                    onPreview = { s, sp -> viewModel.previewVoice(s, sp) }
-                )
+                if (ttsProvider == com.lianyu.ai.network.tts.TtsProvider.BREEZE) {
+                    BreezeVoicePicker(
+                        chosen = settings.breezeVoiceId,
+                        onChoose = { id -> scope.launch { store.updateSettings(companionId) { it.copy(breezeVoiceId = id) } } }
+                    )
+                } else {
+                    CompanionVoiceSettings(
+                        sid = settings.voiceSid,
+                        speed = settings.voiceSpeed,
+                        maxSid = maxSid,
+                        provider = ttsProvider,
+                        previewing = previewingVoice,
+                        onSidChange = { v -> scope.launch { store.updateSettings(companionId) { it.copy(voiceSid = v) } } },
+                        onSpeedChange = { v -> scope.launch { store.updateSettings(companionId) { it.copy(voiceSpeed = v) } } },
+                        onPreview = { s, sp -> viewModel.previewVoice(s, sp) }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -697,7 +708,82 @@ private fun backgroundName(key: String?, context: android.content.Context): Stri
 
 
 
-/** 本角色的语音设置：音色编号 / 语速，可单独设置，也可以沿用全局；带试听。 */
+/**
+ * 本角色的 Breeze 音色：从语音页的音色库里挑一个，每个角色各自保存。
+ * 没另选的角色跟随语音页选定的那个；点回当前默认的那个就又变回"跟随"。
+ */
+@Composable
+private fun BreezeVoicePicker(chosen: String, onChoose: (String) -> Unit) {
+    val context = LocalContext.current
+    val state by CrispAsrTtsEngine.state.collectAsState()
+    LaunchedEffect(Unit) { CrispAsrTtsEngine.refresh(context) }
+    val defaultId = state.selectedVoiceId
+    // 另选的音色被删掉后，按"跟随"显示
+    val pinned = chosen.takeIf { id -> state.voices.any { it.id == id } }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "挑选音色", fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        if (state.voices.isEmpty()) {
+            Text(
+                "还没有自定义音色，到 总设置 → 语音 → Breeze 里添加。现在用模型自带的声音。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        } else {
+            if (defaultId == null) {
+                BreezeVoiceOption(
+                    title = "跟随语音页",
+                    subtitle = "语音页未选定音色，用模型自带的声音",
+                    selected = pinned == null,
+                    onClick = { onChoose("") }
+                )
+            }
+            state.voices.forEach { voice ->
+                val isDefault = voice.id == defaultId
+                BreezeVoiceOption(
+                    title = voice.name,
+                    subtitle = if (isDefault) "默认（语音页选定）" else "${String.format("%.1f", voice.seconds)} 秒",
+                    selected = if (pinned == null) isDefault else pinned == voice.id,
+                    onClick = { onChoose(if (isDefault) "" else voice.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreezeVoiceOption(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.surface
+            )
+            .clickable(onClick = onClick)
+            .padding(start = 4.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** 本角色的语音设置（非 Breeze 引擎）：音色编号 / 语速，可单独设置，也可以沿用全局；带试听。 */
 @Composable
 private fun CompanionVoiceSettings(
     sid: Int,
@@ -711,9 +797,7 @@ private fun CompanionVoiceSettings(
 ) {
     var draftSid by remember(sid) { mutableStateOf(sid.coerceAtLeast(0).toFloat()) }
     var draftSpeed by remember(speed) { mutableStateOf(if (speed > 0f) speed else 1.0f) }
-    val isBreeze = provider == com.lianyu.ai.network.tts.TtsProvider.BREEZE
     val supportsSid = provider == com.lianyu.ai.network.tts.TtsProvider.LOCAL
-    val supportsSpeed = !isBreeze
 
     if (supportsSid) {
         SettingsToggleRow(
@@ -724,12 +808,7 @@ private fun CompanionVoiceSettings(
         )
     } else {
         Text(
-            text = if (isBreeze) {
-                "当前语音引擎是 Breeze：它没有音色编号，所有角色共用同一个音色，" +
-                    "在 总设置 → 语音 → Breeze → 自定义音色 里设置。"
-            } else {
-                "当前语音引擎没有音色编号可选，音色在语音设置里统一设置。"
-            },
+            text = "当前语音引擎没有音色编号可选，音色在语音设置里统一设置。",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
@@ -757,13 +836,13 @@ private fun CompanionVoiceSettings(
         }
     }
 
-    if (supportsSpeed) SettingsToggleRow(
+    SettingsToggleRow(
         title = "单独设置语速",
         subtitle = if (speed > 0f) "本角色语速 ${String.format("%.1f", speed)}" else "使用语音设置里的全局语速",
         checked = speed > 0f,
         onCheckedChange = { enabled -> onSpeedChange(if (enabled) String.format("%.1f", draftSpeed).toFloat() else 0f) }
     )
-    if (supportsSpeed && speed > 0f) {
+    if (speed > 0f) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Text(
                 text = "语速 ${String.format("%.1f", draftSpeed)}",
@@ -791,7 +870,7 @@ private fun CompanionVoiceSettings(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = if (isBreeze) "Breeze 暂不支持调语速" else "仅「本地」语音能选音色；语速本地和云端都生效",
+            text = "仅「本地」语音能选音色；语速本地和云端都生效",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f)
@@ -801,7 +880,7 @@ private fun CompanionVoiceSettings(
             onClick = {
                 onPreview(
                     if (supportsSid && sid >= 0) draftSid.toInt().coerceIn(0, maxSid) else null,
-                    if (supportsSpeed && speed > 0f) draftSpeed else null
+                    if (speed > 0f) draftSpeed else null
                 )
             }
         ) { Text(if (previewing) "合成中…" else "试听") }
