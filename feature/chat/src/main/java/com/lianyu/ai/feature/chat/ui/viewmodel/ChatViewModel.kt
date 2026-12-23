@@ -26,6 +26,7 @@ import com.lianyu.ai.feature.chat.data.ChatContextResolver
 import com.lianyu.ai.feature.chat.R
 import com.lianyu.ai.feature.chat.reply.ReplyQueue
 import com.lianyu.ai.feature.chat.voice.ChatTtsController
+import com.lianyu.ai.feature.chat.voice.CompanionVoiceOverride
 import com.lianyu.ai.feature.chat.voice.VoiceSynthQueue
 import com.lianyu.ai.feature.chat.voice.VoiceSynthState
 import com.lianyu.ai.feature.chat.voice.VoiceSynthStatus
@@ -125,7 +126,11 @@ class ChatViewModel(
         // 每个角色可以有自己的音色和语速（存在聊天详情设置里），没设置就沿用全局
         voiceOverrideProvider = {
             val s = chatDetailSettingsStore.getSettings(companionId)
-            s.voiceSid.takeIf { it >= 0 } to s.voiceSpeed.takeIf { it > 0f }
+            CompanionVoiceOverride(
+                sid = s.voiceSid.takeIf { it >= 0 },
+                speed = s.voiceSpeed.takeIf { it > 0f },
+                breezeVoiceId = s.breezeVoiceId.takeIf { it.isNotBlank() }
+            )
         }
     )
     private val chatDetailSettingsStore = com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore(application)
