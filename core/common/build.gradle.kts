@@ -29,5 +29,4 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.kotlinx.serialization.json)
 
-    testImplementation(libs.junit)
 }
