@@ -4,7 +4,7 @@ import com.lianyu.ai.database.model.ChatMessage
 
 /**
  * 把按时间排好序的聊天记录分成「轮」：
- * 一轮 = 用户这次发的（可能连发多条）消息 + 对方紧接着的整段回复，不管拆成几个气泡。
+ * 一轮 = 用户发的消息 + 对方紧接着的整段回复（含追问、主动消息），不管拆成几个气泡。
  * 新的一轮从"对方已经回复过之后，用户又发了一条"开始。
  * 开头如果是对方主动发的消息（还没有用户消息），归入第一轮。
  */
@@ -29,16 +29,10 @@ internal fun splitIntoRounds(messages: List<ChatMessage>): List<List<ChatMessage
 }
 
 /**
- * 把这一回合要回复的用户消息排到最后，让模型一眼看出该回答哪句（本地、云端都用）。
- *
- * 用户连发两条时，第一条的回复往往比第二条用户消息更晚入库，按时间排就成了
- * "问1、问2、答1"：末尾是对方自己的话，模型以为已经答完，于是答非所问。这里：
- * - 这一回合的用户消息（[turnId]）单独拿出来放到最后；
- * - 比它更晚才发的用户消息（编号更大）留给下一回合，这次不放；
- * - 其余消息（包括迟到的、对前一条的回复）保持原顺序放在前面。
- * [turnId] 为 null（如重新生成），或在 [messages] 里找不到时原样返回（免得把最新的用户消息丢了）。
+ * 最新一次回复：用户最后一条消息之后对方发的所有气泡（含追问、主动消息），「重新生成」整组一起换。
+ * [messages] 按时间正序；里面没有用户消息时返回空（分不出哪些算一次回复）。
  */
-internal fun arrangeForTurn(messages: List<ChatMessage>, turnId: Long?): List<ChatMessage> {
-    val turn = messages.firstOrNull { it.id == turnId } ?: return messages
-    return messages.filter { it.id != turn.id && !(it.isFromUser && it.id > turn.id) } + turn
+internal fun latestReply(messages: List<ChatMessage>): List<ChatMessage> {
+    val lastUser = messages.indexOfLast { it.isFromUser }
+    return if (lastUser < 0) emptyList() else messages.drop(lastUser + 1)
 }
