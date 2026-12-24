@@ -74,7 +74,7 @@ class ChatContextResolver(
         return history
     }
 
-    /** 获取追问/重生成等辅助流程使用的少量最近历史 */
+    /** 按指定条数取最近消息（不走缓存）：回复回合、追问、本地拼历史用 */
     suspend fun getShortHistoryForAi(companionId: Long, shortLimit: Int): List<ChatMessage> {
         return chatRepository.getRecentMessagesSync(companionId, shortLimit).filterDecrypted()
     }
