@@ -113,6 +113,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lianyu.ai.feature.chat.ui.viewmodel.ChatViewModel
 import com.lianyu.ai.feature.chat.ui.viewmodel.ChatViewModelFactory
 import com.lianyu.ai.feature.chat.ui.viewmodel.ChatUiEvent
+import com.lianyu.ai.feature.chat.ui.viewmodel.latestReply
 import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
 import com.lianyu.ai.uicommon.component.WeChatChatInputBar
 import com.lianyu.ai.uicommon.component.ChatInputExtensionPanel
@@ -221,6 +222,8 @@ fun ChatScreen(
     val isRegenerating = replyState.regenerating
     // 文字生成期间（排队/生成/发送/追问生成）"重新生成"置灰
     val isReplyBusy = replyState.busy
+    // 只有最新一次回复的气泡能点「重新生成」
+    val latestReplyIds = remember(messages) { latestReply(messages).mapTo(HashSet()) { it.id } }
     val isReasoning by viewModel.isReasoning.collectAsState()
     val reasoningText by viewModel.reasoningText.collectAsState()
     val availableApis by viewModel.availableApis.collectAsState()
@@ -490,7 +493,7 @@ fun ChatScreen(
                         
                         onRecall = { msg -> viewModel.recallMessage(msg) },
                         onRegenerate = { msg -> viewModel.regenerateMessage(msg) },
-                        regenerateEnabled = !isReplyBusy,
+                        regenerateEnabled = !isReplyBusy && message.id in latestReplyIds,
                         onEditMessage = { msg, text -> viewModel.editAiMessage(msg, text) },
                         onRetryVoice = { msg -> viewModel.retryVoice(msg) },
                         onCancelQueuedVoice = { msg -> viewModel.cancelQueuedVoice(msg) },
@@ -603,7 +606,7 @@ fun ChatScreen(
                                 android.util.Log.w("ChatScreen", "[ChatScreen] onSendMessage: '${msg.take(30)}'")
                                 viewModel.sendMessage(msg)
                             },
-                            isLoading = isLoading,
+                            replying = isReplyBusy,
                             availableApis = availableApis,
                             currentApi = currentApi,
                             onSwitchApi = { provider ->

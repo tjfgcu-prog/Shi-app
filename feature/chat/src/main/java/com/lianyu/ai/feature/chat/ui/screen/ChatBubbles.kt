@@ -208,7 +208,7 @@ fun ChatBubble(
     
     onRecall: ((ChatMessage) -> Unit)? = null,
     onRegenerate: ((ChatMessage) -> Unit)? = null,
-    /** 文字生成期间为 false：菜单里的"重新生成"置灰不可点 */
+    /** 文字生成期间、或不是最新一次回复时为 false：菜单里的"重新生成"置灰不可点 */
     regenerateEnabled: Boolean = true,
     onEditMessage: ((ChatMessage, String) -> Unit)? = null,
     onRetryVoice: ((ChatMessage) -> Unit)? = null,
