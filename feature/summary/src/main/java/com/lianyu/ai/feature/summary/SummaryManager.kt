@@ -10,6 +10,7 @@ import com.lianyu.ai.domain.LocalModelProvider
 import com.lianyu.ai.domain.LocalModelStatus
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.domain.SummaryProvider
+import com.lianyu.ai.domain.SummaryRound
 import com.lianyu.ai.domain.SummaryScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 摘要管理器：单聊每个角色一份、群聊每个群一份，滚动摘要。
  *
- * 每记录 5 轮就把「旧摘要 + 新轮次」合成新摘要。用哪个模型严格跟随全局模式：
+ * 每 5 轮就把「旧摘要 + 新轮次」合成新摘要（单聊在第 6 轮开始时摘前 5 轮，群聊记满 5 轮就摘）。用哪个模型严格跟随全局模式：
  * 云端模式后台并行（不让用户等，最多 1000 字）；本地模式全局排队、一次只做一个（最多 400 字），
  * 本地摘要没做完时 [localSummaryBusy] 为 true，聊天里据此提示并让下一条消息先等。
  * 摘要有自己的超时，超时或失败就放弃、沿用旧摘要，5 分钟后才会再试，不会卡住聊天。
@@ -47,7 +48,7 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         private const val SYSTEM = "你是对话记录员，只输出摘要正文，不要解释。"
         private val BAD_MARKERS = listOf("揭示", "暗示", "探索", "还没解决", "第三人称")
 
-        /** 记入待摘要轮次时每段文字的截取长度：本地模型上下文有限，云端放宽。 */
+        /** 送去摘要的每段文字的截取长度：本地模型上下文有限，云端放宽。 */
         private const val LOCAL_USER_CHARS = 150
         private const val LOCAL_REPLY_CHARS = 200
         private const val CLOUD_USER_CHARS = 500
@@ -133,42 +134,94 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         }.onFailure { logE("清除摘要失败", it) }
     }
 
-    override suspend fun getUncoveredTurnCount(scope: SummaryScope, id: Long): Int =
-        withContext(Dispatchers.IO) { load(scope, id)?.pendingTurns?.size ?: 0 }
-
-    override suspend fun recordTurn(
-        scope: SummaryScope,
-        id: Long,
-        ownerName: String?,
-        userText: String,
-        replies: List<Pair<String, String>>
-    ) {
+    override suspend fun restart(companionId: Long) {
         runCatching {
-            val local = settings.getAiModeLocal()
-            val userMax = if (local) LOCAL_USER_CHARS else CLOUD_USER_CHARS
-            val replyMax = if (local) LOCAL_REPLY_CHARS else CLOUD_REPLY_CHARS
-            val turn = buildString {
-                append("用户：").append(userText.take(userMax))
-                replies.forEach { (name, text) -> append('\n').append(name).append('：').append(text.take(replyMax)) }
-            }
-            val shouldSummarize = lockOf(keyOf(scope, id)).withLock {
+            val key = keyOf(SummaryScope.COMPANION, companionId)
+            lockOf(key).withLock {
+                retryAt.remove(key)
                 withContext(Dispatchers.IO) {
-                    val old = load(scope, id) ?: SummaryState()
+                    put(SummaryScope.COMPANION, companionId, SummaryState(coveredUntil = System.currentTimeMillis()))
+                }
+            }
+        }.onFailure { logE("重置摘要失败", it) }
+    }
+
+    override suspend fun getCoveredUntil(companionId: Long): Long =
+        withContext(Dispatchers.IO) { load(SummaryScope.COMPANION, companionId)?.coveredUntil ?: 0L }
+
+    /** 一轮对话拼成送去摘要的文本；没有内容的回复不写。 */
+    private fun formatTurn(userText: String, replies: List<Pair<String, String>>, local: Boolean): String {
+        val userMax = if (local) LOCAL_USER_CHARS else CLOUD_USER_CHARS
+        val replyMax = if (local) LOCAL_REPLY_CHARS else CLOUD_REPLY_CHARS
+        return buildString {
+            append("用户：").append(userText.take(userMax))
+            replies.filter { it.second.isNotBlank() }.forEach { (name, text) ->
+                append('\n').append(name).append('：').append(text.take(replyMax))
+            }
+        }
+    }
+
+    override suspend fun recordGroupTurn(groupId: Long, userText: String, replies: List<Pair<String, String>>) {
+        runCatching {
+            val scope = SummaryScope.GROUP
+            val local = settings.getAiModeLocal()
+            val turn = formatTurn(userText, replies, local)
+            val shouldSummarize = lockOf(keyOf(scope, groupId)).withLock {
+                withContext(Dispatchers.IO) {
+                    val old = load(scope, groupId) ?: SummaryState()
                     val next = old.copy(pendingTurns = (old.pendingTurns + turn).takeLast(PENDING_MAX))
-                    put(scope, id, next)
-                    dbg("[摘要] 记录一轮 ${keyOf(scope, id)} 待摘要=${next.pendingTurns.size}/$EVERY_TURNS")
+                    put(scope, groupId, next)
+                    dbg("[摘要] 记录一轮 ${keyOf(scope, groupId)} 待摘要=${next.pendingTurns.size}/$EVERY_TURNS")
                     next.pendingTurns.size >= EVERY_TURNS
                 }
             }
-            if (shouldSummarize) launchSummary(scope, id, ownerName, local)
+            if (shouldSummarize) {
+                launchSummary(scope, groupId, null, local, source = { it.pendingTurns }) { current, batch, summary ->
+                    // 摘要期间如果被清空/重新开始，待摘要轮次已变，丢弃这份过期摘要
+                    if (current.pendingTurns.take(batch.size) != batch) null
+                    else current.copy(summary = summary, pendingTurns = current.pendingTurns.drop(batch.size))
+                }
+            }
         }.onFailure { logE("记录摘要轮次失败", it) }
+    }
+
+    override suspend fun summarizeRounds(
+        companionId: Long,
+        ownerName: String,
+        rounds: List<SummaryRound>,
+        since: Long,
+        until: Long
+    ) {
+        if (rounds.size < EVERY_TURNS) return
+        runCatching {
+            val scope = SummaryScope.COMPANION
+            val local = settings.getAiModeLocal()
+            val turns = rounds.takeLast(PENDING_MAX).map { formatTurn(it.userText, listOf(ownerName to it.replyText), local) }
+            // 先让状态文件存在：摘要期间聊天记录被清空会删掉它，过期结果就能认出来丢弃
+            lockOf(keyOf(scope, companionId)).withLock {
+                withContext(Dispatchers.IO) {
+                    if (load(scope, companionId) == null) put(scope, companionId, SummaryState())
+                }
+            }
+            launchSummary(scope, companionId, ownerName, local, source = { turns }) { current, _, summary ->
+                // 覆盖时间变过（这批已经被别的一次摘过，或摘要被重置），丢弃
+                if (current.coveredUntil != since) null else current.copy(summary = summary, coveredUntil = until)
+            }
+        }.onFailure { logE("单聊摘要失败", it) }
     }
 
     /**
      * 触发一次摘要。本地模式在这里（调用线程上）就把「忙」标志置位，
      * 保证紧接着发来的下一条消息一定能看到「正在整理摘要…」并等待。
      */
-    private fun launchSummary(scope: SummaryScope, id: Long, ownerName: String?, local: Boolean) {
+    private fun launchSummary(
+        scope: SummaryScope,
+        id: Long,
+        ownerName: String?,
+        local: Boolean,
+        source: (SummaryState) -> List<String>,
+        commit: (current: SummaryState, batch: List<String>, summary: String) -> SummaryState?
+    ) {
         val key = keyOf(scope, id)
         if (System.currentTimeMillis() < (retryAt[key] ?: 0L)) {
             dbg("[摘要] 冷却中，跳过 $key")
@@ -184,8 +237,8 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         }
         ioScope.launch {
             try {
-                if (local) localQueue.withLock { summarize(scope, id, ownerName, key, true) }
-                else summarize(scope, id, ownerName, key, false)
+                if (local) localQueue.withLock { summarize(scope, id, ownerName, key, true, source, commit) }
+                else summarize(scope, id, ownerName, key, false, source, commit)
             } catch (e: Exception) {
                 logE("摘要异常 $key", e)
             } finally {
@@ -262,10 +315,12 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         id: Long,
         ownerName: String?,
         key: String,
-        local: Boolean
+        local: Boolean,
+        source: (SummaryState) -> List<String>,
+        commit: (current: SummaryState, batch: List<String>, summary: String) -> SummaryState?
     ) {
         val snapshot = load(scope, id) ?: return
-        val batch = snapshot.pendingTurns
+        val batch = source(snapshot)
         if (batch.isEmpty()) return
 
         val maxChars = if (local) MAX_CHARS_LOCAL else MAX_CHARS_CLOUD
@@ -314,17 +369,13 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         lockOf(key).withLock {
             withContext(Dispatchers.IO) {
                 val current = load(scope, id) ?: return@withContext
-                // 摘要期间如果被清空/重新开始，待摘要轮次已变，丢弃这份过期摘要
-                if (current.pendingTurns.take(batch.size) != batch) {
+                val next = commit(current, batch, cleaned)
+                if (next == null) {
                     dbg("[摘要] 丢弃：摘要期间对话已被清空或变化 $key")
                     return@withContext
                 }
-                val next = current.copy(
-                    summary = cleaned,
-                    pendingTurns = current.pendingTurns.drop(batch.size)
-                )
                 put(scope, id, next)
-                dbg("[摘要] 已保存 ${cleaned.length}字，剩余待摘要=${next.pendingTurns.size}轮 $key")
+                dbg("[摘要] 已保存 ${cleaned.length}字，本次并入=${batch.size}轮 $key")
                 dbgContent("[摘要] 摘要内容：$cleaned")
             }
         }

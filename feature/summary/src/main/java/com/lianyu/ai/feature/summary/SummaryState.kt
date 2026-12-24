@@ -11,12 +11,14 @@ import java.io.File
  * 一个角色（单聊）或一个群（群聊）的摘要状态。
  *
  * @param summary 当前摘要
- * @param pendingTurns 还没并入摘要的轮次（每项是一轮对话的文本），摘要成功后丢弃已并入的部分
+ * @param pendingTurns 群聊：还没并入摘要的轮次（每项是一轮对话的文本），摘要成功后丢弃已并入的部分
+ * @param coveredUntil 单聊：时间戳不晚于它的聊天记录已经并入摘要（或不用再摘）
  */
 @Serializable
 internal data class SummaryState(
     val summary: String = "",
-    val pendingTurns: List<String> = emptyList()
+    val pendingTurns: List<String> = emptyList(),
+    val coveredUntil: Long = 0L
 )
 
 /**
