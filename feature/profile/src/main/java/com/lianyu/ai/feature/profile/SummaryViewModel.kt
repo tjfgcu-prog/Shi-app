@@ -33,7 +33,7 @@ class SummaryViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearSummary(companionId: Long) {
         viewModelScope.launch {
-            summaryProvider.clear(SummaryScope.COMPANION, companionId)
+            summaryProvider.restart(companionId)
             summaryRefresh.value += 1
         }
     }
