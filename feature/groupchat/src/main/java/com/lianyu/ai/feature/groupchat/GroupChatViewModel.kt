@@ -170,7 +170,7 @@ class GroupChatViewModel(
                     byMember.getOrPut(msg.companionId) { mutableListOf() }.add(text)
                 }
                 val pairs = byMember.map { (id, texts) -> (nameById[id] ?: "群友") to texts.joinToString(" ") }
-                summaryProvider.recordTurn(SummaryScope.GROUP, groupId, null, userMessage.content, pairs)
+                summaryProvider.recordGroupTurn(groupId, userMessage.content, pairs)
             }
         }.onFailure { Log.e("GroupChatViewModel", "recordSummaryTurn failed", it) }
     }
