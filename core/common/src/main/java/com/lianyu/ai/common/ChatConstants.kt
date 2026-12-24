@@ -24,13 +24,8 @@ object ChatConstants {
 
     
 
-    /** 批量窗口内轮询间隔（毫秒），避免 CPU 忙等待 */
-    const val MESSAGE_BATCH_POLL_INTERVAL_MS = 100L
-
-    /** 单批次最大消息数，超出时拆分为子批次 */
-    const val MESSAGE_BATCH_MAX_SIZE = 10
-
-    
+    /** 回复队列等追问时的轮询间隔（毫秒），避免 CPU 忙等待 */
+    const val REPLY_QUEUE_POLL_INTERVAL_MS = 100L
 
     /** 追问/重生成等辅助流程使用的少量最近历史条数 */
     const val SHORT_HISTORY_LIMIT = 10
