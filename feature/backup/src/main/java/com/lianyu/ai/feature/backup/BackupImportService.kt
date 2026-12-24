@@ -144,7 +144,7 @@ class BackupImportService(private val context: Context) {
             val extra = extraById[id]
             userRepository.setCompanionSelfViewEnabled(id, extra?.selfViewEnabled ?: false)
             userRepository.setCompanionSelfNote(id, extra?.selfViewNote.orEmpty())
-            summaryProvider?.clear(SummaryScope.COMPANION, id)
+            summaryProvider?.restart(id)
             if (extra != null && extra.summary.isNotBlank()) {
                 summaryProvider?.setSummary(SummaryScope.COMPANION, id, extra.summary)
             }
