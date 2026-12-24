@@ -58,8 +58,8 @@ import com.lianyu.ai.uicommon.theme.rememberAdaptiveSizing
 
 @Composable
 fun WeChatChatInputBar(
-    onSendMessage: (String) -> Unit,
-    isLoading: Boolean,
+    onSendMessage: (String) -> Boolean,  // 返回是否发出去了，没发出去就保留输入框里的字
+    replying: Boolean,  // AI 正在回复：发送键和「+」置灰，可以照常打字
     availableApis: List<ApiProviderInfo> = emptyList(),
     currentApi: ApiProviderInfo? = null,
     onSwitchApi: ((ApiProviderInfo) -> Unit)? = null,
@@ -73,6 +73,11 @@ fun WeChatChatInputBar(
     val textColor = MaterialTheme.colorScheme.onSurface
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
     val onSurface = MaterialTheme.colorScheme.onSurface
+
+    val canSend = text.isNotBlank() && !replying
+    fun send() {
+        if (canSend && onSendMessage(text.trim())) text = ""
+    }
 
     Column(modifier = modifier) {
         AnimatedVisibility(
@@ -101,12 +106,13 @@ fun WeChatChatInputBar(
                 if (onPlusClick != null) {
                     IconButton(
                         onClick = onPlusClick,
+                        enabled = !replying,
                         modifier = Modifier.size(adaptiveSizing.iconButtonSize)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Add,
                             contentDescription = stringResource(R.string.more),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (replying) 0.38f else 1f),
                             modifier = Modifier.size(adaptiveSizing.iconSize)
                         )
                     }
@@ -134,13 +140,7 @@ fun WeChatChatInputBar(
                                 }
                             },
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (text.isNotBlank()) {
-                                        onSendMessage(text.trim()); text = ""
-                                    }
-                                }
-                            ),
+                            keyboardActions = KeyboardActions(onSend = { send() }),
                             maxLines = 1, singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = adaptiveSizing.fontSizeBody.sp, color = textColor)
                         )
@@ -177,15 +177,17 @@ fun WeChatChatInputBar(
                     }
                 }
 
-                val canSend = text.isNotBlank()
                 val sendBg = if (canSend) MaterialTheme.colorScheme.primary else surfaceVariant
-                val sendIconTint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                // 回复中比"输入框为空"时更淡，一眼能看出是置灰
+                val sendIconTint = when {
+                    canSend -> MaterialTheme.colorScheme.onPrimary
+                    replying -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Box(
                     modifier = Modifier.size(40.dp).clip(CircleShape)
                         .background(sendBg)
-                        .clickable(enabled = canSend) {
-                            onSendMessage(text.trim()); text = ""
-                        },
+                        .clickable(enabled = canSend) { send() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.send),
