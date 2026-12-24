@@ -357,8 +357,7 @@ class AiService(context: Context) : AiServiceProvider {
                     return@withContext AiResponse("[TOAST]模型名未配置，请在「AI」中重新测试连接以自动选择模型。")
                 }
 
-                val sortedHistory = history.sortedBy { it.timestamp }
-                val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
+                val lastUserMessage = history.lastOrNull { it.isFromUser }?.content ?: ""
                 val contextLimit = appSettingsStore.getContextLimit()
                 val innerThoughtEnabled = companion?.id?.let { appSettingsStore.getInnerThoughtEnabled(it) } ?: false
                 val summaryContext = summaryContextOf(companion.id)
@@ -371,7 +370,7 @@ class AiService(context: Context) : AiServiceProvider {
                 }.distinct()
                 val baseSystemPrompt = AiPromptBuilder.buildSystemPrompt(companion, lastUserMessage, availableStickers, stickerProbability, innerThoughtEnabled, summaryContext = summaryContext, userProfileText = userRepository.getEffectiveSelfProfile(companion.id).toPromptText())
                 val systemPrompt = baseSystemPrompt
-                val messages = buildMessages(sortedHistory, systemPrompt, lastUserMessage, contextLimit)
+                val messages = buildMessages(history, systemPrompt, lastUserMessage, contextLimit)
 
                 SecureLog.api("SEND", "provider=${config.provider}, model=${config.model}, messages=${messages.size}, contextLimit=$contextLimit, stickerProb=$stickerProbability, stickers=${availableStickers.size}")
 
@@ -1494,8 +1493,7 @@ class AiService(context: Context) : AiServiceProvider {
                     }
                 }
 
-                val sortedHistory = history.sortedBy { it.timestamp }
-                val lastUserMessage = sortedHistory.lastOrNull { it.isFromUser }?.content ?: ""
+                val lastUserMessage = history.lastOrNull { it.isFromUser }?.content ?: ""
                 val innerThoughtEnabled = appSettingsStore.getInnerThoughtEnabled(companion.id)
                 val summaryContext = summaryContextOf(companion.id)
                 val stickerManager = StickerManager.getInstance(appContext)
@@ -1521,10 +1519,10 @@ class AiService(context: Context) : AiServiceProvider {
 
                     val rawResponse = when (config.provider) {
                         ApiProvider.OPENAI, ApiProvider.DEEPSEEK, ApiProvider.DASHSCOPE, ApiProvider.KIMI, ApiProvider.GEMINI, ApiProvider.XIAOMI, ApiProvider.ZHIPU, ApiProvider.SILICONFLOW, ApiProvider.OPENROUTER, ApiProvider.GROQ, ApiProvider.CUSTOM, ApiProvider.IFLYTEK -> {
-                            callOpenAiCompatibleVision(config, sortedHistory, systemPrompt, lastUserMessage, imageBase64, mimeType, visionClient)
+                            callOpenAiCompatibleVision(config, history, systemPrompt, lastUserMessage, imageBase64, mimeType, visionClient)
                         }
                         ApiProvider.ANTHROPIC -> {
-                            callAnthropicVision(config, sortedHistory, systemPrompt, imageBase64, mimeType, visionClient)
+                            callAnthropicVision(config, history, systemPrompt, imageBase64, mimeType, visionClient)
                         }
                     }
 
@@ -1532,7 +1530,7 @@ class AiService(context: Context) : AiServiceProvider {
                         throw Exception("API返回空内容，请检查模型是否支持视觉功能")
                     }
 
-                    recordTokenUsage(companion.id, sortedHistory.size, rawResponse.length)
+                    recordTokenUsage(companion.id, history.size, rawResponse.length)
 
                     val cleaned = AiPromptBuilder.applyPersonaPostProcessing(rawResponse)
                     SecureLog.api("VISION", "Response length=${cleaned.length}")
