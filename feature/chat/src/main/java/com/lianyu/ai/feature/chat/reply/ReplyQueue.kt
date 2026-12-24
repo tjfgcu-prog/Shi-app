@@ -26,11 +26,9 @@ import kotlinx.coroutines.launch
  * 现在整个流程都在这里跑，聊天页只做两件事：发消息时「存库 + 入队」、读 [state] 显示状态。
  *
  * 规则：
- * - 每个角色一次只处理一个回合（一条用户文字 / 一张图 / 一次重新生成），后来的排在后面，不打断前面的。
- * - 文字消息：发出就开始回复，不等待、不合并；回复期间再发的按顺序排队，一条回一次。
+ * - 每个角色同一时间只有一个回合（一条用户文字 / 一张图 / 一次重新生成），不能连发：
+ *   回合开始前先 [reserve] 占位，忙着（含追问生成中）就占不到；界面这时发送键和「重新生成」是灰的。
  * - 追问：回复完成后登记，等一小会儿；期间来了新消息就作废，一直没有新消息才发。
- * - 重新生成：队列里还有没做完的回合（含追问生成中）时拒绝，界面这时也是置灰的。
- * - 撤回：还在排队的用户消息被撤回后，轮到它时整个回合不跑。
  *
  * 真正干活的代码（拼提示词、调模型、分段发送……）仍在聊天页那边，通过 [Worker] 交给队列调用；
  * 每个聊天页进来时 [attach] 登记自己，队列处理下一个回合时总是用最新登记的那份。
@@ -39,49 +37,44 @@ object ReplyQueue {
 
     private const val TAG = "ReplyQueue"
 
-    /** 每个角色最多排多少条没处理的东西，满了拒绝新的（不阻塞）。 */
-    private const val CAPACITY = 100
-
     /** 一个角色当前的回复状态，聊天页据此显示。 */
     data class LaneState(
-        /** 正在生成/发送回复：显示"对方正在输入…" */
+        /** 正在生成/发送回复（含追问）：显示"对方正在输入…" */
         val typing: Boolean = false,
         /** 本地模式：这条消息在等上一轮摘要做完：显示"正在整理摘要…" */
         val summarizing: Boolean = false,
         /** 正在重新生成 */
         val regenerating: Boolean = false,
-        /** 文字生成期间：有回合在排队/生成/发送，或追问正在生成。此时"重新生成"置灰。 */
+        /** 文字生成期间：有回合占着位，或追问正在生成。此时发送键和"重新生成"置灰。 */
         val busy: Boolean = false
     )
 
-    /** 一条已存库的用户文字消息：内容 + 它在库里的编号（用来分清"这一回合回复哪几条"）。 */
-    class UserText(val content: String, val messageId: Long)
-
     /** 队列处理回合时调用的"干活的人"，由聊天页（ViewModel）实现。 */
     interface Worker {
-        /** 回复一条用户文字消息（已在库里）。 */
-        suspend fun replyToText(message: UserText)
+        /** 回复编号为 [messageId] 的用户文字消息（已在库里）。 */
+        suspend fun replyToText(messageId: Long)
 
-        /** 回复一张用户发的图片（已在库里，[messageId] 是它的编号）。 */
-        suspend fun replyToImage(imagePath: String, messageId: Long)
+        /** 回复一张用户发的图片（已在库里）。 */
+        suspend fun replyToImage(imagePath: String)
 
-        /** 重新生成：删掉 [target] 并重新回复。 */
+        /** 重新生成：删掉最新一次回复（[target] 是其中一个气泡）并重新回复。 */
         suspend fun regenerate(target: ChatMessage)
     }
 
     private sealed interface Item {
-        class Text(val text: UserText) : Item
-        class Image(val path: String, val messageId: Long) : Item
+        class Text(val messageId: Long) : Item
+        class Image(val path: String) : Item
         class Regenerate(val target: ChatMessage) : Item
     }
 
     private class FollowUp(val delayMs: Long, val block: suspend () -> Unit)
 
     private class Lane(val companionId: Long) {
-        val channel = Channel<Item>(capacity = CAPACITY)
+        /** 占到位的那个回合；一次最多一个。 */
+        val channel = Channel<Item>(capacity = 1)
         val state = MutableStateFlow(LaneState())
 
-        /** 保护下面的 [pending]、[followUpRunning] 和 [recalled]。 */
+        /** 保护下面的 [turnTaken] 和 [followUpRunning]。 */
         val lock = Any()
 
         @Volatile
@@ -91,13 +84,10 @@ object ReplyQueue {
         @Volatile
         var followUp: FollowUp? = null
 
-        /** 已入队、还没处理完的条数（含正在处理的）。 */
-        var pending = 0
+        /** 有回合占着位（从发出那一刻到回复做完）。 */
+        var turnTaken = false
 
         var followUpRunning = false
-
-        /** 排队期间被撤回的用户消息编号；队伍空下来就清空。 */
-        val recalled = HashSet<Long>()
     }
 
     private val scope = CoroutineScope(
@@ -124,24 +114,32 @@ object ReplyQueue {
         lane(companionId).worker = worker
     }
 
-    /** 用户文字消息（已存库，[messageId] 是它在库里的编号）入队。队伍满了返回 false。 */
-    fun submitText(companionId: Long, content: String, messageId: Long): Boolean =
-        enqueue(lane(companionId), Item.Text(UserText(content, messageId)), rejectIfBusy = false)
-
-    /** 用户图片消息（已存库）入队。队伍满了返回 false。 */
-    fun submitImage(companionId: Long, imagePath: String, messageId: Long): Boolean =
-        enqueue(lane(companionId), Item.Image(imagePath, messageId), rejectIfBusy = false)
-
-    /** 重新生成入队。队列里还有没做完的回合时返回 false（不排队，界面上这时也是置灰的）。 */
-    fun submitRegenerate(companionId: Long, target: ChatMessage): Boolean =
-        enqueue(lane(companionId), Item.Regenerate(target), rejectIfBusy = true)
-
-    /** 用户撤回了一条消息：它如果还在排队，处理回合时会被跳过。已经开始生成的回合拦不住。 */
-    fun discard(companionId: Long, messageId: Long) {
+    /**
+     * 发消息前先占位：队伍空闲才返回 true，并立刻置为忙（发送键随即置灰）。
+     * 占到位后必须接着调 [submitText] / [submitImage] 入队，不发了就 [release]。
+     */
+    fun reserve(companionId: Long): Boolean {
         val lane = lane(companionId)
         synchronized(lane.lock) {
-            if (lane.pending > 0) lane.recalled.add(messageId)
+            if (isBusyLocked(lane)) return false
+            lane.turnTaken = true
+            publishBusyLocked(lane)
         }
+        return true
+    }
+
+    /** 放弃占到的位（消息没能入队）。 */
+    fun release(companionId: Long) = finishTurn(lane(companionId))
+
+    /** 已占位的用户文字消息（已存库，[messageId] 是它在库里的编号）入队。 */
+    fun submitText(companionId: Long, messageId: Long) = submit(lane(companionId), Item.Text(messageId))
+
+    /** 已占位的用户图片消息（已存库）入队。 */
+    fun submitImage(companionId: Long, imagePath: String) = submit(lane(companionId), Item.Image(imagePath))
+
+    /** 重新生成。忙着时什么也不做（界面上这时是置灰的）。 */
+    fun submitRegenerate(companionId: Long, target: ChatMessage) {
+        if (reserve(companionId)) submit(lane(companionId), Item.Regenerate(target))
     }
 
     fun setTyping(companionId: Long, typing: Boolean) {
@@ -166,17 +164,11 @@ object ReplyQueue {
 
     // ── 队伍内部 ──
 
-    private fun enqueue(lane: Lane, item: Item, rejectIfBusy: Boolean): Boolean {
-        synchronized(lane.lock) {
-            if (rejectIfBusy && isBusyLocked(lane)) return false
-            if (!lane.channel.trySend(item).isSuccess) return false
-            lane.pending++
-            publishBusyLocked(lane)
-        }
-        return true
+    private fun submit(lane: Lane, item: Item) {
+        if (!lane.channel.trySend(item).isSuccess) finishTurn(lane)
     }
 
-    private fun isBusyLocked(lane: Lane): Boolean = lane.pending > 0 || lane.followUpRunning
+    private fun isBusyLocked(lane: Lane): Boolean = lane.turnTaken || lane.followUpRunning
 
     private fun publishBusyLocked(lane: Lane) {
         val busy = isBusyLocked(lane)
@@ -189,8 +181,8 @@ object ReplyQueue {
             while (true) {
                 try {
                     when (val item = nextItem(lane)) {
-                        is Item.Text -> runTextTurn(lane, item.text)
-                        is Item.Image -> runTurn(lane) { it.replyToImage(item.path, item.messageId) }
+                        is Item.Text -> runTurn(lane) { it.replyToText(item.messageId) }
+                        is Item.Image -> runTurn(lane) { it.replyToImage(item.path) }
                         is Item.Regenerate -> runTurn(lane) { it.regenerate(item.target) }
                     }
                 } catch (e: CancellationException) {
@@ -228,9 +220,12 @@ object ReplyQueue {
 
     private suspend fun runFollowUp(lane: Lane, followUp: FollowUp) {
         synchronized(lane.lock) {
+            // 用户刚点了发送（已占位、还没入队）：追问作废
+            if (lane.turnTaken) return
             lane.followUpRunning = true
             publishBusyLocked(lane)
         }
+        lane.state.update { it.copy(typing = true) }
         log("追问开始 companion=${lane.companionId}")
         try {
             followUp.block()
@@ -239,6 +234,7 @@ object ReplyQueue {
         } catch (e: Exception) {
             SecureLog.w(TAG, "追问失败 companion=${lane.companionId}: ${e.message}")
         } finally {
+            lane.state.update { it.copy(typing = false) }
             synchronized(lane.lock) {
                 lane.followUpRunning = false
                 publishBusyLocked(lane)
@@ -246,18 +242,7 @@ object ReplyQueue {
         }
     }
 
-    /** 处理一条文字消息；排队期间被撤回的不再回复。 */
-    private suspend fun runTextTurn(lane: Lane, message: UserText) {
-        if (synchronized(lane.lock) { message.messageId in lane.recalled }) {
-            log("消息已撤回，跳过 companion=${lane.companionId}")
-            finishItem(lane)
-            return
-        }
-        log("处理文字回合 companion=${lane.companionId}")
-        runTurn(lane) { it.replyToText(message) }
-    }
-
-    /** 跑一个回合。不管成功失败，都把这个回合的状态收尾、把条数扣掉。 */
+    /** 跑一个回合。不管成功失败，都把这个回合的状态收尾、把位让出来。 */
     private suspend fun runTurn(lane: Lane, body: suspend (Worker) -> Unit) {
         // 新回合开始：上一回合登记的追问已经过时
         lane.followUp = null
@@ -274,15 +259,13 @@ object ReplyQueue {
             SecureLog.e(TAG, "回合处理失败 companion=${lane.companionId}", e)
         } finally {
             lane.state.update { it.copy(typing = false, summarizing = false, regenerating = false) }
-            finishItem(lane)
+            finishTurn(lane)
         }
     }
 
-    /** 一条已处理完（或被跳过）：把条数扣掉，队伍空了就清掉撤回记录。 */
-    private fun finishItem(lane: Lane) {
+    private fun finishTurn(lane: Lane) {
         synchronized(lane.lock) {
-            lane.pending--
-            if (lane.pending == 0) lane.recalled.clear()
+            lane.turnTaken = false
             publishBusyLocked(lane)
         }
     }
