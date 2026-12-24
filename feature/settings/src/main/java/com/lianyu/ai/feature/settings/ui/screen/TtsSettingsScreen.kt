@@ -91,6 +91,10 @@ fun TtsSettingsScreen(
     val localTtsManager = remember { ttsService.localTtsManager }
     val localTtsState by localTtsManager.state.collectAsState()
 
+    // 合成时只在"试听"按钮上转圈：点了试听，或 Breeze 正在后台合成聊天语音
+    val breezeState by CrispAsrTtsEngine.state.collectAsState()
+    val previewBusy = isSynthesizing || (selectedProvider == TtsProvider.BREEZE && breezeState.synthesizing)
+
     val chatTtsCfg = remember { ChatTtsConfig.fromSharedPreferences(context) }
     var chatTtsMode by remember { mutableStateOf(chatTtsCfg.mode) }
     var skipParentheses by remember { mutableStateOf(chatTtsCfg.skipParentheses) }
@@ -272,7 +276,7 @@ fun TtsSettingsScreen(
                                     )
                                     TtsProvider.BREEZE -> BreezeModeCard(
                                         cardBg = cardBg, textPrimaryColor = textPrimaryColor, textSecondaryColor = textSecondaryColor,
-                                        context = context
+                                        context = context, previewBusy = previewBusy
                                     )
                                     TtsProvider.CLOUD -> CloudModeCard(
                                         apiKey = minimaxApiKey, onApiKeyChange = { minimaxApiKey = it },
@@ -309,12 +313,12 @@ fun TtsSettingsScreen(
                                 }
                                 Button(
                                     onClick = { runTest() },
-                                    enabled = !isSynthesizing && !isTesting,
+                                    enabled = !previewBusy && !isTesting,
                                     modifier = Modifier.weight(1f).height(48.dp),
                                     shape = RoundedCornerShape(16.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = PetalPrimaryContainer, contentColor = PetalOnPrimaryContainer)
                                 ) {
-                                    if (isSynthesizing) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = PetalOnPrimaryContainer, strokeWidth = 2.dp)
+                                    if (previewBusy) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = PetalOnPrimaryContainer, strokeWidth = 2.dp)
                                     else { Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("试听", fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
                                 }
                             }
@@ -505,7 +509,8 @@ private fun LocalModeCard(
 /** Breeze 本地模式卡片：手动选 GGUF 复制进 App，开关控制加载/卸载 */
 @Composable
 private fun BreezeModeCard(
-    cardBg: Color, textPrimaryColor: Color, textSecondaryColor: Color, context: Context
+    cardBg: Color, textPrimaryColor: Color, textSecondaryColor: Color, context: Context,
+    previewBusy: Boolean  // "试听"按钮正在转圈：状态条就不再转第二个
 ) {
     val state by CrispAsrTtsEngine.state.collectAsState()
     LaunchedEffect(Unit) { CrispAsrTtsEngine.refresh(context) }
@@ -534,7 +539,6 @@ private fun BreezeModeCard(
                 PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f)
             )
             state.loading -> Triple("正在加载模型到内存…（可能要几十秒）", PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f))
-            state.synthesizing -> Triple("正在合成……（完成前不能更换文件、卸载或删除）", PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f))
             state.error != null -> Triple("失败: ${state.error}", PetalError, PetalError.copy(alpha = 0.1f))
             state.loaded -> Triple("已加载 · ${state.backend ?: "Breeze TTS 2"}", PetalGreen, PetalGreen.copy(alpha = 0.12f))
             state.filesReady -> Triple("文件已就绪 · 打开下面的开关加载", PetalPrimary, PetalPrimaryContainer.copy(alpha = 0.4f))
@@ -544,7 +548,7 @@ private fun BreezeModeCard(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(statusBg).padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (copying || state.loading || state.synthesizing) {
+            if (copying || (state.loading && !previewBusy)) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), color = statusColor, strokeWidth = 2.dp)
                 Spacer(Modifier.width(10.dp))
             }
