@@ -58,9 +58,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,7 +68,6 @@ import com.lianyu.ai.common.StickerManager
 import com.lianyu.ai.database.model.ChatMessage
 import com.lianyu.ai.database.model.CompanionEntity as CompanionModel
 import com.lianyu.ai.database.model.MessageType
-import com.lianyu.ai.feature.chat.R
 import com.lianyu.ai.uicommon.component.CompanionAvatar
 import com.lianyu.ai.uicommon.component.UserAvatar
 import com.lianyu.ai.uicommon.component.VoiceMessageBubble
@@ -89,76 +86,6 @@ import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-
-@Composable
-fun TypingIndicatorBubble(
-    companionData: CompanionModel?,
-    adaptiveSizing: AdaptiveSizing,
-    isDarkTheme: Boolean
-) {
-    val aiBubbleColor = MaterialTheme.colorScheme.surfaceVariant
-    val aiBorderColor = MaterialTheme.colorScheme.outline
-
-    val infiniteTransition = rememberInfiniteTransition(label = "cursor")
-    val cursorAlpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(500),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "cursor_blink"
-    )
-
-    Row(
-    modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
-        verticalAlignment = Alignment.Bottom
-    ) {
-        CompanionAvatar(
-            avatarUrl = companionData?.avatarUrl,
-            name = companionData?.name,
-            size = adaptiveSizing.avatarSize
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Column(horizontalAlignment = Alignment.Start) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 260.dp)
-                    .clip(RoundedCornerShape(adaptiveSizing.cornerRadius))
-                    .background(aiBubbleColor)
-                    .then(
-                        if (isDarkTheme) Modifier else Modifier.drawBehind {
-                            drawRoundRect(
-                                color = aiBorderColor,
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(adaptiveSizing.cornerRadius.toPx(), adaptiveSizing.cornerRadius.toPx()),
-                                style = Stroke(width = 0.8f)
-                            )
-                        }
-                    )
-                    .padding(horizontal = adaptiveSizing.chatBubblePaddingHorizontal, vertical = adaptiveSizing.chatBubblePaddingVertical)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .padding(start = 2.dp)
-                            .size(width = 2.dp, height = 16.dp)
-                            .alpha(cursorAlpha)
-                            .background(MaterialTheme.colorScheme.onSurface)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = stringResource(R.string.typing),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = adaptiveSizing.fontSizeCaption.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Start
-            )
-        }
-    }
-}
 
 @Composable
 fun RegeneratingBubble(

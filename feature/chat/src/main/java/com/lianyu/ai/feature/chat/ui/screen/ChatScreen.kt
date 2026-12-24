@@ -216,7 +216,6 @@ fun ChatScreen(
     // 回复状态来自进程级回复队列：退出再进聊天页，"正在输入"等状态仍在
     val replyState by viewModel.replyState.collectAsState()
     val isLoading = replyState.typing
-    val isTyping = replyState.typing
     // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
     val isSummarizing = replyState.summarizing
     val isRegenerating = replyState.regenerating
@@ -267,7 +266,6 @@ fun ChatScreen(
     // LazyColumn 实际 item 总数（与 LazyColumn 内部 item 声明保持一致）
     val itemCount = messages.size +
         (if (isLoadingMore) 1 else 0) +
-        (if (isTyping) 1 else 0) +
         (if (isRegenerating) 1 else 0) +
         (if (isSummarizing) 1 else 0) +
         (if (isReasoning && reasoningText.isNotBlank()) 1 else 0)
@@ -311,7 +309,6 @@ fun ChatScreen(
         if (wasAtBottom || isMyMessage) {
             val currentItemCount = messages.size +
                 (if (isLoadingMore) 1 else 0) +
-                (if (isTyping) 1 else 0) +
                 (if (isRegenerating) 1 else 0) +
                 (if (isSummarizing) 1 else 0) +
                 (if (isReasoning && reasoningText.isNotBlank()) 1 else 0)
@@ -502,16 +499,6 @@ fun ChatScreen(
                     )
                 }
 
-                if (isTyping) {
-                    item(key = "typing_indicator") {
-                        TypingIndicatorBubble(
-                            companionData = companionData,
-                            adaptiveSizing = adaptiveSizing,
-                            isDarkTheme = isDarkTheme
-                        )
-                    }
-                }
-
                 if (isRegenerating) {
                     item(key = "regenerating_indicator") {
                         RegeneratingBubble(
@@ -673,24 +660,14 @@ fun ChatScreen(
                             label = "title_switch"
                         ) { loading ->
                             if (loading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(10.dp),
-                                        strokeWidth = 1.5.dp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.typing),
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontWeight = FontWeight.Normal,
-                                            fontSize = 14.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = stringResource(R.string.typing),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Normal,
+                                        fontSize = 14.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             } else {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     CompanionAvatar(
