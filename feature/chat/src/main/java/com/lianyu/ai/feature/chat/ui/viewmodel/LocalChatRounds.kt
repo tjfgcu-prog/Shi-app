@@ -29,19 +29,16 @@ internal fun splitIntoRounds(messages: List<ChatMessage>): List<List<ChatMessage
 }
 
 /**
- * 把这一回合要回复的用户消息排到最后，让小模型一眼看出该回答哪句。
+ * 把这一回合要回复的用户消息排到最后，让模型一眼看出该回答哪句（本地、云端都用）。
  *
  * 用户连发两条时，第一条的回复往往比第二条用户消息更晚入库，按时间排就成了
  * "问1、问2、答1"：末尾是对方自己的话，模型以为已经答完，于是答非所问。这里：
- * - 这一回合的用户消息（[turnIds]）单独拿出来，按原顺序放到最后；
- * - 比这一回合更晚才发的用户消息（编号更大）留给下一回合，这次不放；
+ * - 这一回合的用户消息（[turnId]）单独拿出来放到最后；
+ * - 比它更晚才发的用户消息（编号更大）留给下一回合，这次不放；
  * - 其余消息（包括迟到的、对前一条的回复）保持原顺序放在前面。
- * [turnIds] 为空（如重新生成），或在 [messages] 里一条都找不到时原样返回（免得把最新的用户消息丢了）。
+ * [turnId] 为 null（如重新生成），或在 [messages] 里找不到时原样返回（免得把最新的用户消息丢了）。
  */
-internal fun arrangeForTurn(messages: List<ChatMessage>, turnIds: Set<Long>): List<ChatMessage> {
-    val lastTurnId = turnIds.maxOrNull() ?: return messages
-    val turn = messages.filter { it.id in turnIds }
-    if (turn.isEmpty()) return messages
-    val before = messages.filter { it.id !in turnIds && !(it.isFromUser && it.id > lastTurnId) }
-    return before + turn
+internal fun arrangeForTurn(messages: List<ChatMessage>, turnId: Long?): List<ChatMessage> {
+    val turn = messages.firstOrNull { it.id == turnId } ?: return messages
+    return messages.filter { it.id != turn.id && !(it.isFromUser && it.id > turn.id) } + turn
 }

@@ -199,6 +199,10 @@ class ChatViewModel(
         // ── 本地模式提示词 ──
         /** 本地历史一次最多取多少条消息再按轮分组（够 10 轮，每轮可能有多个气泡）。 */
         private const val LOCAL_HISTORY_FETCH = 100
+
+        /** 云端按回合拼历史时多取的条数：排队的消息后面还压着更晚的消息和上一条的回复，要能取到它。 */
+        private const val TURN_LOOKBACK = 100
+
         /** 本地历史窗口：正常 5 轮（含这次要回复的这一轮），摘要失败时最多放宽到 10 轮。 */
         private const val LOCAL_HISTORY_ROUNDS = 5
         private const val LOCAL_HISTORY_ROUNDS_MAX = 10
@@ -423,14 +427,14 @@ class ChatViewModel(
      * 本地模型回复。提示词 = 角色设定 + 我的信息 + 摘要 + 近 5 轮历史（另有规则、问到时间才注入的时间；
      * 角色扮演模式下再加世界书和状态卡）。
      *
-     * 历史按「轮」取：一轮 = 用户这次发的（合并后）消息 + 对方的整段回复，不管拆成几个气泡。
+     * 历史按「轮」取：一轮 = 用户发的消息 + 对方的整段回复，不管拆成几个气泡。
      * 保护：上次摘要失败时，没被摘要覆盖的更早轮次也带上（最多 10 轮）；
      * 上下文长度（如 4K）放不下时，先裁掉最旧的轮次。
      *
-     * @param turnMessageIds 本回合要回复的用户消息编号：这几条排到历史最后，比它们更晚发的用户消息留给下一回合
-     *   （连发时第一条的回复会比第二条用户消息更晚入库，不重排模型会以为已经答完）；重新生成传空。
+     * @param turnMessageId 本回合要回复的用户消息编号：它排到历史最后，比它更晚发的用户消息留给下一回合
+     *   （连发时第一条的回复会比第二条用户消息更晚入库，不重排模型会以为已经答完）；重新生成传 null。
      */
-    private suspend fun generateWithLocalModel(companion: CompanionEntity, turnMessageIds: List<Long> = emptyList()): String {
+    private suspend fun generateWithLocalModel(companion: CompanionEntity, turnMessageId: Long? = null): String {
         val localProvider = ServiceRegistry.get(LocalModelProvider::class.java)
             ?: throw Exception(getApplication<Application>().getString(R.string.api_error_generic))
 
@@ -439,7 +443,7 @@ class ChatViewModel(
             contextResolver.getShortHistoryForAi(companion.id, LOCAL_HISTORY_FETCH)
                 .filterNot { !it.isFromUser && it.content.replace("\u200B", "").isBlank() }
                 .sortedBy { it.timestamp },
-            turnMessageIds.toSet()
+            turnMessageId
         )
         val lastUserMessage = recent.lastOrNull { it.isFromUser }?.localText() ?: ""
         val innerThoughtEnabled = appSettingsStore.getInnerThoughtEnabled(companion.id)
@@ -583,16 +587,13 @@ class ChatViewModel(
     }
 
     /**
-     * 处理一批消息（批量合并模式）。
-     * 窗口期内（2.5秒）的多条消息由 ReplyQueue 合并成一批，这里合并为一次AI调用，不丢弃任何消息。
-     * AI会看到所有消息内容并像真人一样综合/逐一回复。
+     * 回复一条用户消息。ReplyQueue 按发送顺序一条一条交过来，不合并。
      *
-     * @param batch 当前批次的所有消息（按时间顺序，最早在前），带各自在库里的编号
+     * @param message 要回复的用户消息，带它在库里的编号
      */
-    private suspend fun doSendMessage(batch: List<ReplyQueue.UserText>) {
-        val texts = batch.map { it.content }
-        val content = if (texts.size == 1) texts[0] else texts.joinToString("\n")
-        ChatDebugLog.log("[ChatVM] doSendMessage ENTER, batchSize=${batch.size}, mergedContent='${content.take(50)}', apis=${_availableApis.value.size}")
+    private suspend fun doSendMessage(message: ReplyQueue.UserText) {
+        val content = message.content
+        ChatDebugLog.log("[ChatVM] doSendMessage ENTER, content='${content.take(50)}', apis=${_availableApis.value.size}")
 
         // 排队期间模式或模型状态可能变了，这里再检查一次；
         // 不能生成就显示一行提示（用户消息已在 sendMessage 中乐观存库显示），不存进聊天记录
@@ -605,19 +606,7 @@ class ChatViewModel(
         if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
 
         turnState.reset()
-        // [P1 FIX] 使用用户设置的上下文条数，不再写死 50；同时走 contextResolver 的缓存减少重复解密
-        val fetchedHistory = contextResolver.getHistoryForAi(companionId)
-            .filterNot { !it.isFromUser && it.content.replace("\u200B", "").isBlank() }
-
-        // 上下文一致性校验：确保DB中最后的用户消息与当前批次匹配
-        val lastUserMsgInDb = fetchedHistory.lastOrNull { it.isFromUser }?.content
-        val batchLastMsg = texts.last()
-        if (lastUserMsgInDb != batchLastMsg && batch.size == 1) {
-            ChatDebugLog.log("[ChatVM] CONTEXT WARNING: processing '$batchLastMsg' but DB lastUserMsg='$lastUserMsgInDb'")
-        }
-        if (batch.size > 1) {
-            ChatDebugLog.log("[ChatVM] Processing batch of ${batch.size} messages, last='${batchLastMsg.take(30)}', DB lastUser='$lastUserMsgInDb'")
-        }
+        val fetchedHistory = historyForTurn(message.messageId)
 
         val chatSettings = chatDetailSettingsStore.getSettings(companionId)
         ChatDebugLog.log("[ChatVM] doSendMessage: starting AI response, historySize=${fetchedHistory.size}, stickerProb=${chatSettings.stickerProbability}")
@@ -625,28 +614,37 @@ class ChatViewModel(
         runAiResponse(
             history = fetchedHistory,
             stickerProbability = chatSettings.stickerProbability,
-            userContentForSummary = content,  // 批量合并后的完整内容用于记录摘要
-            batchMessageCount = batch.size,   // 告诉AI这是批量消息（用于prompt优化）
-            turnMessageIds = batch.map { it.messageId }  // 本回合要回复的用户消息编号（本地拼历史时排到最后）
+            userContentForSummary = content,
+            turnMessageId = message.messageId
         )
         ChatDebugLog.log("[ChatVM] doSendMessage: AI response finished")
     }
+
+    /**
+     * 云端回复某条用户消息用的历史：这条消息排在最后，比它更晚发的用户消息留给后面的回合，
+     * 条数仍按用户设置的「对话上下文条数」。
+     */
+    private suspend fun historyForTurn(turnMessageId: Long): List<ChatMessage> {
+        val limit = contextResolver.getEffectiveFetchLimit()
+        val recent = contextResolver.getShortHistoryForAi(companionId, limit + TURN_LOOKBACK)
+            .filterNot { !it.isFromUser && it.content.replace("\u200B", "").isBlank() }
+        return arrangeForTurn(recent, turnMessageId).takeLast(limit)
+    }
+
     /**
      * 公共 AI 响应流程：调用 AI → finalizeResponse → 错误处理
      * @param history 聊天历史
      * @param stickerProbability 表情包概率
      * @param userContentForSummary 用于记录摘要的用户内容
-     * @param batchMessageCount 批量消息数量（>1表示多条消息合并处理）
-     * @param turnMessageIds 本回合要回复的用户消息在库里的编号（本地模式拼历史用）
+     * @param turnMessageId 本回合要回复的用户消息在库里的编号（本地模式拼历史用）
      */
     private suspend fun runAiResponse(
         history: List<ChatMessage>,
         stickerProbability: Int,
         userContentForSummary: String,
-        batchMessageCount: Int = 1,
-        turnMessageIds: List<Long> = emptyList()
+        turnMessageId: Long
     ) {
-        ChatDebugLog.log("[ChatVM] runAiResponse START, companionId=$companionId, batchMsgCount=$batchMessageCount")
+        ChatDebugLog.log("[ChatVM] runAiResponse START, companionId=$companionId")
         ReplyQueue.setTyping(companionId, true)
         try {
             val companion = currentCompanion()
@@ -668,7 +666,7 @@ class ChatViewModel(
             val localMode = appSettingsStore.getAiModeLocal()
             val aiResponse = if (localMode) {
                 AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                    generateWithLocalModel(companion, turnMessageIds)
+                    generateWithLocalModel(companion, turnMessageId)
                 } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
             } else {
                 val historyForAi = history.toAiChatMessages()
@@ -689,8 +687,7 @@ class ChatViewModel(
                 aiContent = aiContent,
                 reasoning = aiResponse.reasoningContent,
                 userContentForSummary = userContentForSummary,
-                logMessage = if (batchMessageCount > 1) "AI batch response received (${batchMessageCount} msgs)"
-                           else "AI response received",
+                logMessage = "AI response received",
                 stickersEnabled = !localMode  // 本地模式不发表情包
             )
         } catch (e: CancellationException) {
@@ -773,7 +770,7 @@ class ChatViewModel(
      * 重新生成指定AI消息的回复。
      *
      * 交给进程级的 ReplyQueue 处理，退出聊天页后仍能完成。
-     * 文字生成期间（有回合在排队/合并窗口/生成/发送，或追问在生成）不能重新生成：
+     * 文字生成期间（有回合在排队/生成/发送，或追问在生成）不能重新生成：
      * 界面上"重新生成"此时是灰的，这里再挡一次（submitRegenerate 在队列忙时直接返回 false）。
      */
     fun regenerateMessage(targetMessage: ChatMessage) {
@@ -952,14 +949,14 @@ class ChatViewModel(
      * 使用 fileName 存储以便后续查找显示
      *
      * [P0 FIX] 统一走 ReplyQueue：无论AI是否在处理中，表情包都通过队列串行处理。
-     * 快速连发的消息会在合并窗口里合成一批，不会产生冗余AI调用。
+     * 快速连发的消息按顺序排队，一条回一次。
      */
     fun sendSticker(sticker: StickerInfo) {
         val stickerId = sticker.description
             ?: sticker.fileName?.removePrefix("sticker_")?.removeSuffix(".png")?.takeIf { it.isNotBlank() }
             ?: sticker.name
         // [P0 FIX] 始终通过 sendMessage → ReplyQueue → doSendMessage 的完整流水线
-        // 这保证了：安全检查、串行化、合并窗口 等机制全部生效
+        // 这保证了：安全检查、串行化 等机制全部生效
         sendMessage("[$stickerId]")
     }
 
@@ -984,24 +981,24 @@ class ChatViewModel(
                 type = MessageType.IMAGE,
                 linkString = imagePath
             )
-            chatRepository.sendMessage(userMessage)
+            val messageId = chatRepository.sendMessage(userMessage)
             SecureLog.d("ChatViewModel", "Image message sent, path=$imagePath")
-            if (!ReplyQueue.submitImage(companionId, imagePath)) {
+            if (!ReplyQueue.submitImage(companionId, imagePath, messageId)) {
                 _events.tryEmit(ChatUiEvent.Error("消息队列已满，请稍后再试"))
             }
         }
     }
 
     /** 图片回复的实际流程（用户的图片消息已在库里），由 ReplyQueue 在轮到它时调用。 */
-    private suspend fun runImageReply(imagePath: String) {
+    private suspend fun runImageReply(imagePath: String, messageId: Long) {
         turnState.reset()
         ReplyQueue.setTyping(companionId, true)
         try {
             ChatDebugLog.log("[VISION] runImageReply: start, path=$imagePath")
             SecureLog.i("VISION", "runImageReply: start, path=$imagePath")
 
-            // [P1 FIX] 图片理解使用用户设置的上下文条数，不再写死 50
-            val history = contextResolver.getHistoryForAi(companionId)
+            // 这张图片排在历史最后，比它更晚发的消息留给后面的回合
+            val history = historyForTurn(messageId)
             val companion = currentCompanion()
             ChatDebugLog.log("[VISION] companion loaded? ${companion != null}")
 
@@ -1081,9 +1078,9 @@ class ChatViewModel(
      * 这些代码在应用级的队列协程里跑，不随聊天页销毁；错误提示发到本页的 events（页面已销毁时没人看，和以前一样）。
      */
     private val replyWorker = object : ReplyQueue.Worker {
-        override suspend fun replyToText(batch: List<ReplyQueue.UserText>) {
+        override suspend fun replyToText(message: ReplyQueue.UserText) {
             try {
-                doSendMessage(batch)
+                doSendMessage(message)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1092,7 +1089,7 @@ class ChatViewModel(
             }
         }
 
-        override suspend fun replyToImage(imagePath: String) = runImageReply(imagePath)
+        override suspend fun replyToImage(imagePath: String, messageId: Long) = runImageReply(imagePath, messageId)
 
         override suspend fun regenerate(target: ChatMessage) = runRegenerate(target)
     }
@@ -1107,7 +1104,7 @@ class ChatViewModel(
         // 离开聊天后别让语音继续在后台播
         com.lianyu.ai.uicommon.component.VoicePlayer.stop()
         // 取消 applicationApiScope：只停掉试听这类跟页面绑定的任务。
-        // 回复的合并窗口、等摘要、生成、追问都在 ReplyQueue（进程级）里，退出聊天页不受影响，
+        // 回复的排队、等摘要、生成、追问都在 ReplyQueue（进程级）里，退出聊天页不受影响，
         // 重新进入聊天页时状态也还在。
         applicationApiScope.cancel()
         
