@@ -33,9 +33,6 @@ object ChatConstants {
     /** UI 层内存中保留的最大消息条数 */
     const val MAX_UI_MESSAGES = 200
 
-    /** AI 上下文解析缓存大小 */
-    const val CONTEXT_CACHE_SIZE = 3
-
     
 
     // ── 群聊 ──
