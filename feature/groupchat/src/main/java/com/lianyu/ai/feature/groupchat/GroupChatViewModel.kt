@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.lianyu.ai.database.AppDatabase
 
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ChatConstants
 
 import com.lianyu.ai.database.model.ChatGroup
@@ -123,6 +124,12 @@ class GroupChatViewModel(
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val notices: SharedFlow<String> = _notices.asSharedFlow()
 
+    /** 出问题了：记进实时日志，群聊页开着时显示在顶部。 */
+    private fun notifyProblem(message: String) {
+        AppLog.diag("提示", message.take(80))
+        _notices.tryEmit(message)
+    }
+
     /** 按当前模式检查能不能生成回复。能返回 null；不能返回要弹出的提示语。 */
     private suspend fun blockedHint(): String? {
         return if (appSettingsStore.getAiModeLocal()) {
@@ -227,8 +234,6 @@ class GroupChatViewModel(
     private val _isLoading = MutableStateFlow(false)
     private val isLoadingLock = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val _isRegenerating = MutableStateFlow(false)
-    val isRegenerating: StateFlow<Boolean> = _isRegenerating.asStateFlow()
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
     init {
@@ -287,7 +292,7 @@ class GroupChatViewModel(
                 // 按当前模式检查能不能生成：不能就显示一行提示（不存进群聊记录），不触发回复
                 val hint = blockedHint()
                 if (hint != null) {
-                    _notices.tryEmit(hint)
+                    notifyProblem(hint)
                     return@launch
                 }
 
@@ -303,6 +308,7 @@ class GroupChatViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e("GroupChatViewModel", "sendMessage failed", e)
+                notifyProblem("消息发送失败: ${e.message?.take(50) ?: "未知错误"}")
             } finally {
                 _isLoading.value = false
                 isLoadingLock.set(false)
@@ -363,6 +369,7 @@ class GroupChatViewModel(
                             throw e
                         } catch (e: Exception) {
                             Log.e("GroupChatM", "[${companion.name}] 第${round}轮失败", e)
+                            notifyProblem("${companion.name} 回复失败")
                         }
                     }
                 }
@@ -385,8 +392,11 @@ class GroupChatViewModel(
                                 repliedIds = repliedIds,
                                 round = round
                             )
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Log.e("GroupChatM", "[${companion.name}] 第${round}轮失败", e)
+                            notifyProblem("${companion.name} 回复失败")
                         }
                     }
                 }.awaitAll()
@@ -946,62 +956,6 @@ class GroupChatViewModel(
         )
     }
 
-    fun recallMessage(message: GroupMessage) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                groupMessageRepository.deleteMessage(message)
-                Log.d("GroupChatViewModel", "消息已撤回: id=${message.id}")
-            } catch (e: Exception) {
-                Log.e("GroupChatViewModel", "recallMessage failed", e)
-            }
-        }
-    }
-
-    fun regenerateMessage(targetMessage: GroupMessage) {
-        // [H4 FIX] 走 isLoadingLock 互斥：原 regenerate 绕过 sendMessage 的并发锁，
-        // 若 sendMessage 正在执行（isLoadingLock=true），regenerate 启动的 job 会与旧 job 并发跑，
-        // AI 回复错乱；且 regenerate 的 finally 没有释放 isLoadingLock。
-        if (!isLoadingLock.compareAndSet(false, true)) {
-            Log.w("GroupChatViewModel", "regenerateMessage ignored: already processing")
-            return
-        }
-        sendMessageJob?.cancel()
-        sendMessageJob = applicationScope.launch(Dispatchers.IO) {
-            try {
-                // 先按当前模式检查能不能生成：不能就显示一行提示，原消息保持不动
-                val hint = blockedHint()
-                if (hint != null) {
-                    _notices.tryEmit(hint)
-                    return@launch
-                }
-                // 本地模式：摘要排队中就先等它做完（超时或失败会放行）
-                if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
-                val targetCompanionId = targetMessage.companionId
-                if (targetCompanionId <= 0) throw IllegalStateException("Invalid target companion ID: $targetCompanionId")
-                _isRegenerating.value = true
-                groupMessageRepository.deleteMessage(targetMessage)
-                val history = groupMessageRepository.getMessagesForGroup(groupId, groupContextWindow()).first().reversed()
-                val lastUserMsg = history.lastOrNull { it.companionId == -1L }
-                    ?: throw IllegalStateException("No user message found in history")
-                val groupMemberIds = _groupData.value?.getCompanionIdList().orEmpty()
-                val members = groupMembersOf(_allCompanions.value.filter { groupMemberIds.contains(it.id) })
-                val companion = members.find { it.id == targetCompanionId }
-                    ?: throw IllegalStateException("Companion not found: $targetCompanionId")
-                val reply = generateAiReply(companion, members, history)
-                if (reply.isNotBlank()) {
-                    sendSplitAiMessages(reply, groupId, targetCompanionId)
-                    Log.d("GroupChatM", "[${companion.name}] 重新生成回复成功")
-                }
-            } catch (e: Exception) {
-                Log.e("GroupChatViewModel", "regenerateMessage failed", e)
-            } finally {
-                _isRegenerating.value = false
-                // [H4 FIX] 释放互斥锁，与 sendMessage 的 finally 对称
-                isLoadingLock.set(false)
-            }
-        }
-    }
-
     fun deleteGroup() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1238,6 +1192,7 @@ class GroupChatViewModel(
                 Log.d("GroupChatViewModel", "用户在群聊发送了表情包: [$stickerId]")
             } catch (e: Exception) {
                 Log.e("GroupChatViewModel", "sendUserSticker failed", e)
+                notifyProblem("表情包发送失败")
             }
         }
     }
@@ -1255,6 +1210,7 @@ class GroupChatViewModel(
                 Log.d("GroupChatViewModel", "用户在群聊发送了图片: $imagePath")
             } catch (e: Exception) {
                 Log.e("GroupChatViewModel", "sendImageMessage failed", e)
+                notifyProblem("图片发送失败")
             }
         }
     }
@@ -1266,7 +1222,6 @@ class GroupChatViewModel(
         sendMessageJob?.cancel()
         _isLoading.value = false
         isLoadingLock.set(false)
-        _isRegenerating.value = false
     }
 }
 
