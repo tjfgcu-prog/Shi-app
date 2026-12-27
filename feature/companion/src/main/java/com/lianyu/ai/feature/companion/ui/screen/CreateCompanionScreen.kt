@@ -85,6 +85,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.feature.companion.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -142,7 +143,7 @@ fun CreateCompanionScreen(
 
     LaunchedEffect(saveError) {
         saveError?.let {
-            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+            AppLog.diag("提示", it)
             viewModel.consumeSaveError()
         }
     }
