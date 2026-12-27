@@ -3,12 +3,12 @@ package com.lianyu.ai.feature.profile
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ImageUtils
 import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.domain.ServiceRegistry
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import android.widget.Toast
 import com.lianyu.ai.feature.profile.R
 import com.lianyu.ai.database.model.BannerTransform
 
@@ -41,14 +41,14 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
             if (newUri != null) {
                 val saved = ImageUtils.saveBannerToInternalStorage(context, newUri)
                 if (saved == null) {
-                    Toast.makeText(context, R.string.banner_save_failed, Toast.LENGTH_SHORT).show()
+                    AppLog.diag("提示", context.getString(R.string.banner_save_failed))
                     return@launch
                 }
                 repository.updateUserBanner(saved)
                 ImageUtils.cleanupBannerFiles(context, keepPath = saved)
             }
             repository.updateBannerTransform(transform)
-            Toast.makeText(context, R.string.banner_save_success, Toast.LENGTH_SHORT).show()
+            AppLog.diag("提示", context.getString(R.string.banner_save_success))
           }
     }
 }
