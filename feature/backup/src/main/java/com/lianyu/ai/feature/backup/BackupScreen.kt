@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.uicommon.component.SettingsTopBar
 import kotlinx.coroutines.launch
 
@@ -129,16 +130,15 @@ fun BackupScreen(onNavigateBack: () -> Unit) {
         )
     }
 
-    // 结果 Snackbar
-    val snackbarHostState = remember { SnackbarHostState() }
+    // 结果记进实时日志
     LaunchedEffect(uiState) {
         when (val s = uiState) {
             is BackupViewModel.UiState.Success -> {
-                snackbarHostState.showSnackbar(s.message)
+                AppLog.diag("提示", s.message)
                 viewModel.resetState()
             }
             is BackupViewModel.UiState.Error -> {
-                snackbarHostState.showSnackbar(s.message)
+                AppLog.diag("提示", s.message)
                 viewModel.resetState()
             }
             else -> {}
@@ -148,8 +148,7 @@ fun BackupScreen(onNavigateBack: () -> Unit) {
     Scaffold(
         modifier = Modifier.fillMaxSize().background(colorScheme.background),
         containerColor = colorScheme.background,
-        topBar = { SettingsTopBar(title = stringResource(R.string.backup_title), onNavigateBack = onNavigateBack) },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        topBar = { SettingsTopBar(title = stringResource(R.string.backup_title), onNavigateBack = onNavigateBack) }
     ) { padding ->
         Column(
             modifier = Modifier
