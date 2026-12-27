@@ -3,7 +3,6 @@ package com.lianyu.ai.feature.chat.ui.screen
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.feature.chat.roleplay.HonghuangStarterPack
 import com.lianyu.ai.feature.chat.roleplay.WorldBookEntry
 import com.lianyu.ai.feature.chat.roleplay.WorldBookStore
@@ -89,22 +89,18 @@ fun WorldBookScreen(companionId: Long, onNavigateBack: () -> Unit) {
                 }) { Text("＋添加") }
                 TextButton(onClick = {
                     val n = WorldBookStore.importEntries(HonghuangStarterPack.entries)
-                    Toast.makeText(context, "已导入 $n 条洪荒起始条目（同名条目已覆盖）", Toast.LENGTH_SHORT).show()
+                    AppLog.diag("提示", "已导入 $n 条洪荒起始条目（同名条目已覆盖）")
                 }) { Text("导入洪荒") }
                 TextButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("world_book", WorldBookStore.exportJson()))
-                    Toast.makeText(context, "已复制全部条目（JSON）到剪贴板", Toast.LENGTH_SHORT).show()
+                    AppLog.diag("提示", "已复制全部条目（JSON）到剪贴板")
                 }) { Text("复制") }
                 TextButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
                     val n = WorldBookStore.importJson(text)
-                    Toast.makeText(
-                        context,
-                        if (n >= 0) "已从剪贴板导入 $n 条" else "剪贴板里不是有效的世界书 JSON",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    AppLog.diag("提示", if (n >= 0) "已从剪贴板导入 $n 条" else "剪贴板里不是有效的世界书 JSON")
                 }) { Text("粘贴导入") }
             }
 

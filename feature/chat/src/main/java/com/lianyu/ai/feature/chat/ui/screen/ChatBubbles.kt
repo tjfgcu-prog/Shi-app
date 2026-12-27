@@ -1,10 +1,16 @@
 package com.lianyu.ai.feature.chat.ui.screen
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,13 +30,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +62,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -86,66 +88,6 @@ import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-
-@Composable
-fun RegeneratingBubble(
-    companionData: CompanionModel?,
-    adaptiveSizing: AdaptiveSizing
-) {
-    val aiBubbleColor = MaterialTheme.colorScheme.surfaceVariant
-    val infiniteTransition = rememberInfiniteTransition(label = "regenerate_dots")
-    val dot1Alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(400), RepeatMode.Reverse), label = "dot1"
-    )
-    val dot2Alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(400, 150), RepeatMode.Reverse), label = "dot2"
-    )
-    val dot3Alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(400, 300), RepeatMode.Reverse), label = "dot3"
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start,
-        verticalAlignment = Alignment.Bottom
-    ) {
-        CompanionAvatar(
-            avatarUrl = companionData?.avatarUrl,
-            name = companionData?.name,
-            size = adaptiveSizing.avatarSize
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(adaptiveSizing.cornerRadius))
-                .background(aiBubbleColor)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "正在重新生成",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                repeat(3) { i ->
-                    val alpha = listOf(dot1Alpha, dot2Alpha, dot3Alpha)[i]
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .alpha(alpha)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant)
-                    )
-                    if (i < 2) Spacer(modifier = Modifier.width(3.dp))
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun ReasoningBubble(
@@ -208,8 +150,8 @@ fun ChatBubble(
     
     onRecall: ((ChatMessage) -> Unit)? = null,
     onRegenerate: ((ChatMessage) -> Unit)? = null,
-    /** 文字生成期间、或不是最新一次回复时为 false：菜单里的"重新生成"置灰不可点 */
-    regenerateEnabled: Boolean = true,
+    /** 文字排队或生成期间为 false：长按菜单打不开（语音状态的长按不受影响） */
+    menuEnabled: Boolean = true,
     onEditMessage: ((ChatMessage, String) -> Unit)? = null,
     onRetryVoice: ((ChatMessage) -> Unit)? = null,
     onCancelQueuedVoice: ((ChatMessage) -> Unit)? = null,
@@ -228,7 +170,20 @@ fun ChatBubble(
     // 可编辑：语音消息，或普通文字消息（表情包 "[xxx]" 和图片不可编辑）
     val canEditMessage = isVoiceMessage ||
         (message.type == MessageType.TEXT && !(message.content.startsWith("[") && message.content.endsWith("]")))
-    val hasLongPressMenu = onRecall != null || onRegenerate != null || onEditMessage != null
+    // 哪些回调不为空由聊天页决定：只有最新一轮给
+    val menuItems = buildList {
+        if (onEditMessage != null && canEditMessage && !voiceBusy) add(BubbleMenuItem("编辑", Icons.Outlined.Edit) {
+            editText = if (isVoiceMessage) {
+                com.lianyu.ai.common.VoiceMessageCodec.extractText(message.content).orEmpty()
+            } else {
+                message.content
+            }
+            showEditDialog = true
+        })
+        if (onRegenerate != null) add(BubbleMenuItem("重新生成", Icons.Outlined.Refresh) { onRegenerate(message) })
+        if (onRecall != null) add(BubbleMenuItem("撤回", Icons.Outlined.DeleteOutline) { onRecall(message) })
+    }
+    val hasLongPressMenu = menuEnabled && menuItems.isNotEmpty()
 
     // 长按语音条位置的状态文字：失败 → 重新合成；排队中 → 停止排队；正在合成 → 不响应
     fun voiceStatusLongClick(status: VoiceSynthStatus): (() -> Unit)? = when (status) {
@@ -403,6 +358,10 @@ fun ChatBubble(
                     )
                 }
             }
+            // 放在气泡这一列里，菜单就以气泡为锚点弹出
+            if (showMenu && hasLongPressMenu) {
+                BubbleMenu(items = menuItems, alignEnd = isUser, onDismiss = { showMenu = false })
+            }
         }
 
         if (isUser) {
@@ -414,81 +373,6 @@ fun ChatBubble(
             )
         }
 
-        DropdownMenu(
-            expanded = showMenu,
-            onDismissRequest = { showMenu = false },
-            modifier = Modifier.background(MaterialTheme.colorScheme.surface),
-            offset = DpOffset(x = 0.dp, y = 0.dp)
-        ) {
-            if (!isUser && onEditMessage != null && canEditMessage && !voiceBusy) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = "编辑",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        editText = if (isVoiceMessage) {
-                            com.lianyu.ai.common.VoiceMessageCodec.extractText(message.content).orEmpty()
-                        } else {
-                            message.content
-                        }
-                        showEditDialog = true
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Edit, "编辑",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp))
-                    }
-                )
-            }
-            if (!isUser && onRegenerate != null) {
-                // 灰掉时：文字和图标降低透明度，enabled=false 让它点不动
-                val regenerateAlpha = if (regenerateEnabled) 1f else 0.38f
-                DropdownMenuItem(
-                    enabled = regenerateEnabled,
-                    text = {
-                        Text(
-                            text = "重新生成",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = regenerateAlpha)
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        onRegenerate(message)
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Refresh, "重新生成",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = regenerateAlpha),
-                            modifier = Modifier.size(20.dp))
-                    }
-                )
-            }
-            if (onRecall != null) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = "撤回消息",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    },
-                    onClick = {
-                        showMenu = false
-                        onRecall(message)
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.DeleteOutline, "撤回",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp))
-                    }
-                )
-            }
-        }
         if (showEditDialog) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showEditDialog = false },
@@ -515,6 +399,65 @@ fun ChatBubble(
         }
     }
 }
+}
+
+private class BubbleMenuItem(val label: String, val icon: ImageVector, val onClick: () -> Unit)
+
+/** 菜单放在气泡正下方、靠气泡自己那一侧；下面放不下（贴着屏幕底）才放到上面。 */
+private class BubbleMenuPosition(private val alignEnd: Boolean, private val gapPx: Int) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize
+    ): IntOffset {
+        val x = (if (alignEnd) anchorBounds.right - popupContentSize.width else anchorBounds.left)
+            .coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+        val below = anchorBounds.bottom + gapPx
+        val y = if (below + popupContentSize.height <= windowSize.height) below
+        else (anchorBounds.top - gapPx - popupContentSize.height).coerceAtLeast(0)
+        return IntOffset(x, y)
+    }
+}
+
+/** 长按气泡弹出的一排小按钮。 */
+@Composable
+private fun BubbleMenu(items: List<BubbleMenuItem>, alignEnd: Boolean, onDismiss: () -> Unit) {
+    val gapPx = with(LocalDensity.current) { 4.dp.roundToPx() }
+    Popup(
+        popupPositionProvider = remember(alignEnd, gapPx) { BubbleMenuPosition(alignEnd, gapPx) },
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 4.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 4.dp)) {
+                items.forEach { item ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clickable {
+                                onDismiss()
+                                item.onClick()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(text = item.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

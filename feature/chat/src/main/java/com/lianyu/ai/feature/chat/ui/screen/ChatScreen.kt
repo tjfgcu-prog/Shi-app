@@ -118,10 +118,9 @@ import com.lianyu.ai.feature.chat.data.ChatDetailSettingsStore
 import com.lianyu.ai.uicommon.component.WeChatChatInputBar
 import com.lianyu.ai.uicommon.component.ChatInputExtensionPanel
 import com.lianyu.ai.uicommon.component.StickerPanel
-import com.lianyu.ai.uicommon.component.SummarizingNotice
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ChatConstants
-import com.lianyu.ai.uicommon.component.ChatNoticeState
-import com.lianyu.ai.uicommon.component.ChatNoticeText
+import com.lianyu.ai.uicommon.component.ChatStatusText
 import com.lianyu.ai.uicommon.component.ChatTimeDivider
 import com.lianyu.ai.uicommon.component.rememberChatNoticeState
 import com.lianyu.ai.common.StickerInfo
@@ -153,7 +152,7 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // 提示（出错、被拦下、导入结果等）显示成顶栏正下方的一行小字，不存进聊天记录
+    // 出问题时顶部状态行显示几秒，同时记进实时日志；成功类的只记日志
     val notice = rememberChatNoticeState()
     val stickerManager = remember { StickerManager.getInstance(context) }
 
@@ -172,12 +171,12 @@ fun ChatScreen(
                     val path = copyUriToCache(context, it)
                     if (path != null) {
                         val count = stickerManager.importStickerZip(path)
-                        notice.show("成功导入 $count 个表情包")
+                        AppLog.diag("提示", "成功导入 $count 个表情包")
                     } else {
-                        notice.show("文件读取失败")
+                        notice.fail("文件读取失败")
                     }
                 } catch (e: Exception) {
-                    notice.show("导入失败: ${e.message}")
+                    notice.fail("导入失败: ${e.message}")
                 }
             }
         }
@@ -195,10 +194,10 @@ fun ChatScreen(
                     if (imagePath != null) {
                         viewModel.sendImageMessage(imagePath)
                     } else {
-                        notice.show("图片读取失败")
+                        notice.fail("图片读取失败")
                     }
                 } catch (e: Exception) {
-                    notice.show("图片处理失败: ${e.message}")
+                    notice.fail("图片处理失败: ${e.message}")
                 }
             }
         }
@@ -216,14 +215,16 @@ fun ChatScreen(
     val companionData by viewModel.companionData.collectAsState()
     // 回复状态来自进程级回复队列：退出再进聊天页，"正在输入"等状态仍在
     val replyState by viewModel.replyState.collectAsState()
-    val isLoading = replyState.typing
+    val isTyping = replyState.typing
     // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
     val isSummarizing = replyState.summarizing
-    val isRegenerating = replyState.regenerating
-    // 文字生成期间（排队/生成/发送/追问生成）"重新生成"置灰
+    // 文字排队或生成期间（含追问）：发送键置灰、长按菜单打不开
     val isReplyBusy = replyState.busy
-    // 只有最新一次回复的气泡能点「重新生成」
+    // 只有最新一轮（我最后发的那条和她的回复）有长按菜单；「重新生成」只在她的回复上
     val latestReplyIds = remember(messages) { latestReply(messages).mapTo(HashSet()) { it.id } }
+    val latestRoundIds = remember(messages) {
+        messages.drop(messages.indexOfLast { it.isFromUser }.coerceAtLeast(0)).mapTo(HashSet()) { it.id }
+    }
     val isReasoning by viewModel.isReasoning.collectAsState()
     val reasoningText by viewModel.reasoningText.collectAsState()
     val availableApis by viewModel.availableApis.collectAsState()
@@ -259,7 +260,7 @@ fun ChatScreen(
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
-                is ChatUiEvent.Error -> notice.show(event.message, ChatNoticeState.LONG_MS)
+                is ChatUiEvent.Error -> notice.show(event.message)
             }
         }
     }
@@ -269,8 +270,6 @@ fun ChatScreen(
     // LazyColumn 实际 item 总数（与 LazyColumn 内部 item 声明保持一致）
     val itemCount = messages.size +
         (if (isLoadingMore) 1 else 0) +
-        (if (isRegenerating) 1 else 0) +
-        (if (isSummarizing) 1 else 0) +
         (if (isReasoning && reasoningText.isNotBlank()) 1 else 0)
 
     // 列表状态始终存在；空消息列表时不显示转圈，而是正常展示输入栏
@@ -312,8 +311,6 @@ fun ChatScreen(
         if (wasAtBottom || isMyMessage) {
             val currentItemCount = messages.size +
                 (if (isLoadingMore) 1 else 0) +
-                (if (isRegenerating) 1 else 0) +
-                (if (isSummarizing) 1 else 0) +
                 (if (isReasoning && reasoningText.isNotBlank()) 1 else 0)
             listState.scrollToItem((currentItemCount - 1).coerceAtLeast(0))
         }
@@ -484,6 +481,7 @@ fun ChatScreen(
                     if (showTimeDivider) {
                         ChatTimeDivider(timestampMillis = message.timestamp)
                     }
+                    val inLatestRound = message.id in latestRoundIds
                     ChatBubble(
                         message = message,
                         companionData = companionData,
@@ -491,30 +489,20 @@ fun ChatScreen(
                         userAvatar = userAvatar,
                         userName = userName,
                         
-                        onRecall = { msg -> viewModel.recallMessage(msg) },
-                        onRegenerate = { msg -> viewModel.regenerateMessage(msg) },
-                        regenerateEnabled = !isReplyBusy && message.id in latestReplyIds,
-                        onEditMessage = { msg, text -> viewModel.editAiMessage(msg, text) },
+                        // 撤回只在我的消息上（整轮一起撤）
+                        onRecall = if (inLatestRound && message.isFromUser) viewModel::recallMessage else null,
+                        onRegenerate = if (message.id in latestReplyIds) viewModel::regenerateMessage else null,
+                        menuEnabled = !isReplyBusy,
+                        onEditMessage = when {
+                            !inLatestRound -> null
+                            message.isFromUser -> viewModel::editUserMessage
+                            else -> viewModel::editAiMessage
+                        },
                         onRetryVoice = { msg -> viewModel.retryVoice(msg) },
                         onCancelQueuedVoice = { msg -> viewModel.cancelQueuedVoice(msg) },
                         adaptiveSizing = adaptiveSizing,
                         isDarkTheme = isDarkTheme
                     )
-                }
-
-                if (isRegenerating) {
-                    item(key = "regenerating_indicator") {
-                        RegeneratingBubble(
-                            companionData = companionData,
-                            adaptiveSizing = adaptiveSizing
-                        )
-                    }
-                }
-
-                if (isSummarizing) {
-                    item(key = "summarizing_indicator") {
-                        SummarizingNotice()
-                    }
                 }
 
                 if (isReasoning && reasoningText.isNotBlank()) {
@@ -550,9 +538,9 @@ fun ChatScreen(
                             val manager = StickerManager.getInstance(context)
                             val success = manager.deleteAllImportedStickers()
                             if (success) {
-                                notice.show("已删除全部表情包")
+                                AppLog.diag("提示", "已删除全部表情包")
                             } else {
-                                notice.show("删除失败")
+                                notice.fail("删除失败")
                             }
                         }
                     }
@@ -620,6 +608,11 @@ fun ChatScreen(
             }
         }
 
+        // 顶部状态行：出问题 > 正在整理摘要 > 对方正在输入；都没有时显示名字
+        val typingText = stringResource(R.string.typing)
+        val topStatus = notice.current?.text
+            ?: if (isSummarizing) "正在整理摘要…" else if (isTyping) typingText else null
+
 // Floating top bar - overlay on top of messages
         Column(
             modifier = Modifier
@@ -656,21 +649,14 @@ fun ChatScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         AnimatedContent(
-                            targetState = isLoading,
+                            targetState = topStatus,
                             transitionSpec = {
                                 fadeIn(tween(200)) togetherWith fadeOut(tween(200))
                             },
                             label = "title_switch"
-                        ) { loading ->
-                            if (loading) {
-                                Text(
-                                    text = stringResource(R.string.typing),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 14.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        ) { status ->
+                            if (status != null) {
+                                ChatStatusText(status)
                             } else {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     CompanionAvatar(
@@ -710,9 +696,6 @@ fun ChatScreen(
                 
                 }
             }
-
-            // 提示（出错、被拦下、导入结果等）：顶栏正下方的一行小字，几秒后自动消失，不存进聊天记录
-            ChatNoticeText(notice)
         }
     }
 }

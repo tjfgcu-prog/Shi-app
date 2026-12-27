@@ -93,6 +93,7 @@ fun ChatDetailScreen(
     )
     val companionData by viewModel.companionData.collectAsState()
     val previewingVoice by viewModel.previewingVoice.collectAsState()
+    val isLocalMode by viewModel.isLocalMode.collectAsState()
     // 数据流要 remember：写在 collectAsState 里每次重组都会换一个新的流，旧的被取消、新的重新去读文件
     val settingsFlow = remember(companionId) { store.settingsFlow(companionId) }
     val settings by settingsFlow.collectAsState(initial = com.lianyu.ai.feature.chat.data.CompanionChatDetailSettings())
@@ -236,7 +237,8 @@ fun ChatDetailScreen(
             SettingsCard {
                 SettingsToggleRow(
                     title = "允许主动发消息",
-                    subtitle = "没有聊天时，每 60 分钟有 70% 概率触发",
+                    subtitle = "没有聊天时，每 60 分钟有 70% 概率触发" +
+                        if (isLocalMode) "\n本地模式下，需开着本地模型且 App 在后台没被划掉，才会发" else "",
                     checked = settings.proactiveEnabled,
                     onCheckedChange = { checked ->
                         scope.launch {
