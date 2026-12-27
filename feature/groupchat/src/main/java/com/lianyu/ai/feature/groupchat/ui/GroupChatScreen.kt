@@ -8,10 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -54,7 +50,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.lianyu.ai.uicommon.component.rememberHorizontalSwipeGuard
-import com.lianyu.ai.uicommon.component.SummarizingNotice
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -66,7 +61,6 @@ import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -114,10 +108,10 @@ import com.lianyu.ai.uicommon.component.getChatBackground
 import com.lianyu.ai.uicommon.component.getChatBackgroundKey
 import com.lianyu.ai.uicommon.component.isCustomBackground
 import com.lianyu.ai.uicommon.component.rememberBackgroundBitmap
-import com.lianyu.ai.uicommon.component.ChatNoticeState
-import com.lianyu.ai.uicommon.component.ChatNoticeText
+import com.lianyu.ai.uicommon.component.ChatStatusText
 import com.lianyu.ai.uicommon.component.ChatTimeDivider
 import com.lianyu.ai.uicommon.component.rememberChatNoticeState
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.feature.groupchat.GroupChatViewModel
 import com.lianyu.ai.feature.groupchat.GroupChatViewModelFactory
@@ -150,7 +144,6 @@ fun GroupChatScreen(
     val groupData by viewModel.groupData.collectAsState()
     val companions by viewModel.allCompanions.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
-    val isRegenerating by viewModel.isRegenerating.collectAsState()
     // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
     val isSummarizing by viewModel.isSummarizing.collectAsState()
     val listState = rememberLazyListState()
@@ -169,9 +162,9 @@ fun GroupChatScreen(
 
     // 全局 AI 模式：本地模式没有表情包和相册，输入栏不显示「+」；切到本地模式时已展开的面板一并收起
     val isLocalMode by viewModel.isLocalMode.collectAsState()
-    // 提示语（没配置 API / 没启用本地模型）显示成顶栏正下方的一行小字，不存进群聊记录
+    // 出问题时（没配置 API、没启用本地模型、回复失败等）顶部状态行显示几秒
     LaunchedEffect(Unit) {
-        viewModel.notices.collect { notice.show(it, ChatNoticeState.LONG_MS) }
+        viewModel.notices.collect { notice.show(it) }
     }
     LaunchedEffect(isLocalMode) {
         if (isLocalMode) {
@@ -192,10 +185,10 @@ fun GroupChatScreen(
                     if (path != null) {
                         viewModel.sendImageMessage(path)
                     } else {
-                        notice.show("图片读取失败")
+                        notice.fail("图片读取失败")
                     }
                 } catch (e: Exception) {
-                    notice.show("发送图片失败: ${e.message}")
+                    notice.fail("发送图片失败: ${e.message}")
                 }
             }
         }
@@ -217,12 +210,12 @@ fun GroupChatScreen(
                     val path = copyUriToCache(context, it, "sticker")
                     if (path != null) {
                         val count = stickerManager.importStickerZip(path)
-                        notice.show("成功导入 $count 个表情包")
+                        AppLog.diag("提示", "成功导入 $count 个表情包")
                     } else {
-                        notice.show("文件读取失败")
+                        notice.fail("文件读取失败")
                     }
                 } catch (e: Exception) {
-                    notice.show("导入失败: ${e.message}")
+                    notice.fail("导入失败: ${e.message}")
                 }
             }
         }
@@ -339,18 +332,6 @@ fun GroupChatScreen(
                             userAvatar = userAvatar, userName = userName
                         )
                     }
-
-                    if (isRegenerating) {
-                        item(key = "regenerating_indicator") {
-                            GroupRegeneratingBubble()
-                        }
-                    }
-
-                    if (isSummarizing) {
-                        item(key = "summarizing_indicator") {
-                            SummarizingNotice()
-                        }
-                    }
                 }
             } else {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth())
@@ -380,9 +361,9 @@ fun GroupChatScreen(
                             val manager = StickerManager.getInstance(context)
                             val success = manager.deleteAllImportedStickers()
                             if (success) {
-                                notice.show("已删除全部表情包")
+                                AppLog.diag("提示", "已删除全部表情包")
                             } else {
-                                notice.show("删除失败")
+                                notice.fail("删除失败")
                             }
                         }
                     }
@@ -584,6 +565,11 @@ fun GroupChatScreen(
             }
         }
 
+        // 顶部状态行：出问题 > 正在整理摘要 > 正在输入；都没有时显示群名
+        val typingText = stringResource(R.string.group_typing)
+        val topStatus = notice.current?.text
+            ?: if (isSummarizing) "正在整理摘要…" else if (isLoading) typingText else null
+
         // Floating top bar - overlay
         Column(
             modifier = Modifier
@@ -617,29 +603,12 @@ fun GroupChatScreen(
 
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         AnimatedContent(
-                            targetState = isLoading,
+                            targetState = topStatus,
                             transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
                             label = "title_switch"
-                        ) { loading ->
-                            if (loading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(10.dp),
-                                        strokeWidth = 1.5.dp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.group_typing),
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontWeight = FontWeight.Normal,
-                                            fontSize = 14.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                        ) { status ->
+                            if (status != null) {
+                                ChatStatusText(status)
                             } else {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     // 群头像
@@ -694,9 +663,6 @@ fun GroupChatScreen(
                     }
                 }
             }
-
-            // 提示（出错、被拦下、导入结果等）：顶栏正下方的一行小字，几秒后自动消失，不存进聊天记录
-            ChatNoticeText(notice)
         }
     }
 }
@@ -823,57 +789,6 @@ fun GroupStickerMessageBubble(
                 fontSize = 24.sp,
                 color = MaterialTheme.colorScheme.onSurface
             )
-        }
-    }
-}
-
-@Composable
-fun GroupRegeneratingBubble() {
-    val aiBubbleColor = MaterialTheme.colorScheme.surfaceVariant
-    val infiniteTransition = rememberInfiniteTransition(label = "group_regenerate")
-    val dot1Alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(400), RepeatMode.Reverse), label = "dot1"
-    )
-    val dot2Alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(400, 150), RepeatMode.Reverse), label = "dot2"
-    )
-    val dot3Alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(400, 300), RepeatMode.Reverse), label = "dot3"
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.Start
-    ) {
-        Spacer(modifier = Modifier.width(48.dp))
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(aiBubbleColor)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "正在重新生成",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                repeat(3) { i ->
-                    val alpha = listOf(dot1Alpha, dot2Alpha, dot3Alpha)[i]
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .alpha(alpha)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant)
-                    )
-                    if (i < 2) Spacer(modifier = Modifier.width(3.dp))
-                }
-            }
         }
     }
 }
