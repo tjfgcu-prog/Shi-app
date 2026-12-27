@@ -68,8 +68,6 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -98,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.database.model.ApiConfig
 import com.lianyu.ai.database.model.ApiProvider
 
@@ -157,13 +156,11 @@ fun SettingsScreen(
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
 
-    val snackbarHostState = remember { SnackbarHostState() }
-
     LaunchedEffect(Unit) {
         viewModel.saveResult.collect { result ->
             when (result) {
-                is SettingsViewModel.SaveResult.Success -> snackbarHostState.showSnackbar(result.message)
-                is SettingsViewModel.SaveResult.Error -> snackbarHostState.showSnackbar(result.message)
+                is SettingsViewModel.SaveResult.Success -> AppLog.diag("提示", result.message)
+                is SettingsViewModel.SaveResult.Error -> AppLog.diag("提示", result.message)
             }
         }
     }
@@ -194,8 +191,7 @@ fun SettingsScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { SettingsTopBar(title = "AI", onNavigateBack = onNavigateBack) },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        topBar = { SettingsTopBar(title = "AI", onNavigateBack = onNavigateBack) }
     ) { paddingValues ->
         Column(
             modifier = Modifier
@@ -707,11 +703,7 @@ private fun GgufLocalModelSection(
                             if (checked) {
                                 val result = provider?.loadModel()
                                     ?: LocalModelResult(false, "本地模型服务不可用")
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (result.success) "模型已加载" else "加载失败：${result.message}",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                AppLog.diag("提示", if (result.success) "模型已加载" else "加载失败：${result.message}")
                             } else {
                                 provider?.unloadModel()
                             }
@@ -811,7 +803,7 @@ private fun GgufLocalModelSection(
                                 .putBoolean("gguf_enabled", false)
                                 .commit()
                             ggufFileName = null
-                            android.widget.Toast.makeText(context, "模型已删除", android.widget.Toast.LENGTH_SHORT).show()
+                            AppLog.diag("提示", "模型已删除")
                         }
                     },
                     enabled = !isCopying && !busy && ggufFileName != null,

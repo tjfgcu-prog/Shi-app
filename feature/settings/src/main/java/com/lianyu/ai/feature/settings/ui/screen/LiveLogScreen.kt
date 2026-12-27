@@ -7,7 +7,6 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -125,7 +124,7 @@ fun LiveLogScreen(onNavigateBack: () -> Unit) {
                 actions = {
                     TextButton(onClick = {
                         if (filtered.isEmpty()) {
-                            Toast.makeText(context, "当前没有可导出的日志", Toast.LENGTH_SHORT).show()
+                            AppLog.diag("提示", "当前没有可导出的日志")
                         } else {
                             val shown = filtered
                             scope.launch {
@@ -134,7 +133,7 @@ fun LiveLogScreen(onNavigateBack: () -> Unit) {
                                     onSuccess = { "已导出 ${shown.size} 条，保存到 $it" },
                                     onFailure = { "导出失败：${it.message ?: it.javaClass.simpleName}" }
                                 )
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                AppLog.diag("提示", msg)
                             }
                         }
                     }) { Text("导出") }

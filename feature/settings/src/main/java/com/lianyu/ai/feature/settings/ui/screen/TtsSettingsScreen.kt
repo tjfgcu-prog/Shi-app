@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.network.tts.*
 import com.lianyu.ai.uicommon.component.SettingsTopBar
 import com.lianyu.ai.uicommon.theme.*
@@ -59,7 +60,6 @@ fun TtsSettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
     val ttsService = remember { TtsService.getInstance(context) }
 
     var isVisible by remember { mutableStateOf(true) }
@@ -204,14 +204,13 @@ fun TtsSettingsScreen(
     testResult = "✗ 合成失败${diagnostic?.let { "：$it" } ?: ""}"
                 }
             }
-            snackbarHostState.showSnackbar(testResult!!)
+            AppLog.diag("提示", testResult!!)
         }
     }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { SettingsTopBar(title = "语音", onNavigateBack = onNavigateBack) },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        topBar = { SettingsTopBar(title = "语音", onNavigateBack = onNavigateBack) }
     ) { paddingValues ->
         Column(
             modifier = Modifier
@@ -299,7 +298,7 @@ fun TtsSettingsScreen(
                                                 val ok = ttsService.testProvider(selectedProvider)
                                                 isTesting = false
                                                 testResult = if (ok) "✓ 连接成功" else "✗ 连接失败，请检查配置"
-                                                snackbarHostState.showSnackbar(testResult!!)
+                                                AppLog.diag("提示", testResult!!)
                                             }
                                         },
                                         enabled = !isTesting,
