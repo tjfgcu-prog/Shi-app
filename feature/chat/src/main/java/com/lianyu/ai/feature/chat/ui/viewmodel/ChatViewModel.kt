@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ApplicationScopeProvider
 import com.lianyu.ai.common.ChatConstants
 
@@ -203,8 +204,10 @@ class ChatViewModel(
         /** 本地历史一次最多取多少条消息再按轮分组（够 10 轮，每轮可能有多个气泡）。 */
         private const val LOCAL_HISTORY_FETCH = 100
 
-        /** 找"最新一次回复""还没摘要的轮次"时往回取多少条消息。 */
+        /** 找"最新一轮""还没摘要的轮次"时往回取多少条消息。 */
         private const val HISTORY_SCAN_FETCH = 300
+
+        private const val BUSY_HINT = "对方正在回复，等回完再试"
 
         /** 本地历史窗口：正常 5 轮（含这次要回复的这一轮），还没进摘要的轮次多时最多放宽到 10 轮。 */
         private const val LOCAL_HISTORY_ROUNDS = 5
@@ -328,6 +331,8 @@ class ChatViewModel(
                 companionRepository.getCompanionByIdFlow(companionId).collect { companion ->
                     _companionData.value = companion
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SecureLog.e("ChatViewModel", "loadCompanionData failed", e)
             }
@@ -338,6 +343,8 @@ class ChatViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 _companionData.value = companionRepository.getCompanionById(companionId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SecureLog.e("ChatViewModel", "refreshCompanionData failed", e)
             }
@@ -370,6 +377,8 @@ class ChatViewModel(
                         _currentApi.value = apiInfosList.firstOrNull()
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SecureLog.e("ChatViewModel", "loadAvailableApis failed", e)
             }
@@ -580,11 +589,16 @@ class ChatViewModel(
                 // 按当前模式检查能不能生成：不能就显示一行提示（不存进聊天记录），这条消息不入队
                 val hint = blockedHint()
                 if (hint != null) {
-                    _events.tryEmit(ChatUiEvent.Error(hint))
+                    notifyProblem(hint)
                     return@launch
                 }
                 ReplyQueue.submitText(companionId, messageId)
                 queued = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SecureLog.e("ChatViewModel", "sendMessage failed", e)
+                notifyProblem("消息发送失败: ${e.message?.take(50) ?: "未知错误"}")
             } finally {
                 if (!queued) ReplyQueue.release(companionId)
             }
@@ -592,10 +606,16 @@ class ChatViewModel(
         return true
     }
 
+    /** 出问题了：记进实时日志，聊天页开着时显示在顶部。 */
+    private fun notifyProblem(message: String) {
+        AppLog.diag("提示", message.take(80))  // 截短：错误原文可能很长、带出内容；完整原因另有普通日志
+        _events.tryEmit(ChatUiEvent.Error(message))
+    }
+
     /** 占一个回复的位；AI 还在回复时占不到，给一行提示。 */
     private fun reserveReply(): Boolean {
         if (ReplyQueue.reserve(companionId)) return true
-        _events.tryEmit(ChatUiEvent.Error("对方正在回复，等回完再发"))
+        notifyProblem(BUSY_HINT)
         return false
     }
 
@@ -606,7 +626,7 @@ class ChatViewModel(
         // 发出到现在模式或模型状态可能变了，这里再检查一次；
         // 不能生成就显示一行提示（用户消息已在 sendMessage 中乐观存库显示），不存进聊天记录
         blockedHint()?.let { hint ->
-            _events.tryEmit(ChatUiEvent.Error(hint))
+            notifyProblem(hint)
             return@doSendMessage
         }
 
@@ -698,7 +718,7 @@ class ChatViewModel(
             val aiContent = aiResponse.content
             ChatDebugLog.log("[ChatVM] runAiResponse: AI response received, length=${aiContent.length}, startsWithToast=${aiContent.startsWith("[TOAST]")}")
             if (aiContent.startsWith("[TOAST]")) {
-                _events.tryEmit(ChatUiEvent.Error(aiContent.removePrefix("[TOAST]")))
+                notifyProblem(aiContent.removePrefix("[TOAST]"))
                 return
             }
 
@@ -716,9 +736,9 @@ class ChatViewModel(
             val rawMessage = e.message ?: "发送失败"
             ChatDebugLog.log("[ChatVM] runAiResponse EXCEPTION: ${e.javaClass.simpleName}: $rawMessage")
             if (rawMessage.startsWith("[TOAST]")) {
-                _events.tryEmit(ChatUiEvent.Error(rawMessage.removePrefix("[TOAST]")))
+                notifyProblem(rawMessage.removePrefix("[TOAST]"))
             } else {
-                _events.tryEmit(ChatUiEvent.Error(rawMessage))
+                notifyProblem(rawMessage)
             }
             SecureLog.e("ChatViewModel", "AI response failed", e)
         } finally {
@@ -762,17 +782,32 @@ class ChatViewModel(
     }
 
     /**
-     * 撤回消息：从聊天记录里删掉，语音队列里这条的合成也取消。还没开始生成的这条不再回复。
-     * 摘要里已经摘进去的不管。放在应用级作用域里做：撤回后马上退出聊天页也不会被取消。
+     * 撤回最新一轮：[message] 是这一轮里自己发的那条，它和下面对方的回复一起从聊天记录删掉，
+     * 这几条的语音合成取消、语音文件删掉。更早的轮次不能撤回。摘要里已经摘进去的不管。
+     * 放在应用级作用域里做：撤回后马上退出聊天页也不会被取消。
      */
     fun recallMessage(message: ChatMessage) {
+        if (!message.isFromUser || !reserveReply()) return
         chatBackgroundScope.launch(Dispatchers.IO) {
             try {
-                VoiceSynthQueue.discard(message.id)
-                chatRepository.deleteMessage(message)
-                SecureLog.d("ChatViewModel", "消息已撤回: id=${message.id}")
+                ReplyQueue.cancelFollowUp(companionId)
+                // 直接读库：解不开密的那几条也要跟着删掉
+                val recent = chatRepository.getRecentMessagesSync(companionId, HISTORY_SCAN_FETCH)
+                val index = recent.indexOfLast { it.id == message.id }
+                if (index < 0 || recent.drop(index + 1).any { it.isFromUser }) return@launch
+                recent.drop(index).forEach {
+                    VoiceSynthQueue.discard(it.id)
+                    chatRepository.deleteMessage(it)
+                    if (it.type == MessageType.VOICE) VoiceAudioStore.delete(it.linkString)
+                }
+                SecureLog.d("ChatViewModel", "已撤回最新一轮: id=${message.id}")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SecureLog.e("ChatViewModel", "recallMessage failed", e)
+                notifyProblem("撤回失败")
+            } finally {
+                ReplyQueue.release(companionId)
             }
         }
     }
@@ -781,31 +816,74 @@ class ChatViewModel(
      * 重新生成最新一次回复（[targetMessage] 是其中一个气泡）：这次回复的气泡全部换掉。
      *
      * 交给进程级的 ReplyQueue 处理，退出聊天页后仍能完成。
-     * 文字生成期间不能重新生成，更早的回复也不能：界面上"重新生成"是灰的，这里再挡一次。
+     * 文字生成期间打不开菜单，更早的回复也没有"重新生成"；这里再挡一次。
      */
     fun regenerateMessage(targetMessage: ChatMessage) {
         ReplyQueue.submitRegenerate(companionId, targetMessage)
     }
 
+    /**
+     * 用户改了自己最新发的那条消息：它下面的回复全部重新生成。没改或改成空的什么都不做。
+     * 同样交给 ReplyQueue。
+     */
+    fun editUserMessage(message: ChatMessage, newText: String) {
+        val text = newText.trim()
+        if (!message.isFromUser || text.isEmpty() || text == message.content.trim()) return
+        if (!ReplyQueue.submitEdit(companionId, message, text)) notifyProblem(BUSY_HINT)
+    }
+
     /** 重新生成的实际流程，由 ReplyQueue 在轮到它时调用。 */
     private suspend fun runRegenerate(targetMessage: ChatMessage) {
+        if (!readyToReplace()) return
+        val reply = latestReply(contextResolver.getShortHistoryForAi(companionId, HISTORY_SCAN_FETCH))
+        if (reply.none { it.id == targetMessage.id }) return
+        replaceReply(reply, logMessage = "重新生成回复: 换掉 ${reply.size} 条", failureHint = "重新生成失败")
+    }
+
+    /** 编辑后重新回复的实际流程，由 ReplyQueue 在轮到它时调用。 */
+    private suspend fun runEditAndReply(target: ChatMessage, newText: String) {
+        if (!readyToReplace()) return
+        val recent = contextResolver.getShortHistoryForAi(companionId, HISTORY_SCAN_FETCH)
+        val index = recent.indexOfLast { it.id == target.id }
+        // 只能改最新一轮里自己的那条
+        if (index < 0 || !recent[index].isFromUser || recent.drop(index + 1).any { it.isFromUser }) return
+        val original = recent[index]
+        val reply = recent.drop(index + 1)
+        chatRepository.updateMessageContent(original.id, newText)
+        replaceReply(
+            reply,
+            logMessage = "编辑后重新回复: 换掉 ${reply.size} 条",
+            failureHint = "编辑没成功，已恢复原样",
+            onFailure = { chatRepository.updateMessageContent(original.id, original.content) }
+        )
+    }
+
+    /** 换回复之前：当前模式能不能生成（不能就提示，什么都不改），本地模式等排队中的摘要做完。 */
+    private suspend fun readyToReplace(): Boolean {
         turnState.reset()
-        // 先按当前模式检查能不能生成：不能就显示一行提示（不存进聊天记录），原消息保持不动
         val hint = blockedHint()
         if (hint != null) {
-            _events.tryEmit(ChatUiEvent.Error(hint))
-            return
+            notifyProblem(hint)
+            return false
         }
-        // 本地模式：摘要排队中就先等它做完（超时或失败会放行）
         if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
-        ReplyQueue.setRegenerating(companionId, true)
-        var removed: List<ChatMessage> = emptyList()
+        return true
+    }
+
+    /**
+     * 把最新一次回复 [old] 换成新生成的。没生成出来就把 [old] 放回去并执行 [onFailure]，
+     * 不然这次回复就没了。
+     */
+    private suspend fun replaceReply(
+        old: List<ChatMessage>,
+        logMessage: String,
+        failureHint: String,
+        onFailure: suspend () -> Unit = {}
+    ) {
         var generated = false
+        ReplyQueue.setTyping(companionId, true)
         try {
-            val reply = latestReply(contextResolver.getShortHistoryForAi(companionId, HISTORY_SCAN_FETCH))
-            if (reply.none { it.id == targetMessage.id }) return
-            removed = reply
-            reply.forEach {
+            old.forEach {
                 VoiceSynthQueue.discard(it.id)
                 chatRepository.deleteMessage(it)
             }
@@ -814,7 +892,7 @@ class ChatViewModel(
             val companion = currentCompanion()
                 ?: throw IllegalStateException("Companion data is null")
             val settings = chatDetailSettingsStore.getSettings(companionId)
-            // 重新生成同样严格跟随全局模式
+            // 同样严格跟随全局模式
             val localMode = appSettingsStore.getAiModeLocal()
             val aiResponse = if (localMode) {
                 AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
@@ -826,7 +904,7 @@ class ChatViewModel(
                 } ?: throw java.util.concurrent.TimeoutException("AI response timeout")
             }
             if (aiResponse.content.startsWith("[TOAST]")) {
-                _events.tryEmit(ChatUiEvent.Error(aiResponse.content.removePrefix("[TOAST]")))
+                notifyProblem(aiResponse.content.removePrefix("[TOAST]"))
                 return
             }
 
@@ -834,28 +912,24 @@ class ChatViewModel(
             responseFinalizer.finalizeResponse(
                 aiContent = aiResponse.content,
                 reasoning = aiResponse.reasoningContent,
-                logMessage = "重新生成回复: 换掉 ${removed.size} 条",
+                logMessage = logMessage,
                 stickersEnabled = !localMode  // 本地模式不发表情包
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            SecureLog.e("ChatViewModel", "regenerateMessage failed", e)
-            _events.tryEmit(ChatUiEvent.Error(e.message?.removePrefix("[TOAST]") ?: "重新生成失败"))
+            SecureLog.e("ChatViewModel", failureHint, e)
+            notifyProblem("$failureHint: ${e.message?.removePrefix("[TOAST]")?.take(50) ?: "未知错误"}")
         } finally {
             if (generated) {
-                removed.filter { it.type == MessageType.VOICE }.forEach { VoiceAudioStore.delete(it.linkString) }
+                old.filter { it.type == MessageType.VOICE }.forEach { VoiceAudioStore.delete(it.linkString) }
             } else {
-                // 没生成出来：把原回复放回去，不然这次回复就没了、也没法再点重新生成
-                withContext(NonCancellable) { removed.forEach { chatRepository.sendMessage(it) } }
+                withContext(NonCancellable) {
+                    old.forEach { chatRepository.sendMessage(it) }
+                    onFailure()
+                }
             }
-            ReplyQueue.setRegenerating(companionId, false)
-        }
-    }
-
-    private fun showToast(message: String) {
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            android.widget.Toast.makeText(getApplication<Application>(), message, android.widget.Toast.LENGTH_SHORT).show()
+            ReplyQueue.setTyping(companionId, false)
         }
     }
 
@@ -866,13 +940,13 @@ class ChatViewModel(
 
     /**
      * 聊天详情页"试听"：用指定音色/语速读一句固定的话并播放（null = 用当前生效的设置）。
-     * 同一时间只允许一次试听；Breeze 在手机上合成很慢，开始时先提示，失败时显示 Breeze 自己的失败原因。
+     * 同一时间只允许一次试听；Breeze 在手机上合成很慢。开始和失败原因记进实时日志。
      */
     fun previewVoice(sid: Int?, speed: Float?) {
         if (!_previewingVoice.compareAndSet(false, true)) return
         val provider = ttsService.getCurrentProvider()
         if (provider == com.lianyu.ai.network.tts.TtsProvider.BREEZE) {
-            showToast("正在合成试听…Breeze 在手机上较慢，可能要几十秒，第一次还要先加载模型")
+            AppLog.diag("提示", "正在合成试听…Breeze 在手机上较慢，可能要几十秒，第一次还要先加载模型")
         }
         applicationApiScope.launch {
             try {
@@ -887,7 +961,7 @@ class ChatViewModel(
                     } else {
                         com.lianyu.ai.network.tts.SherpaLocalTtsProvider.lastError
                     }
-                    showToast("试听失败：${reason ?: "语音引擎未就绪，或合成超时"}")
+                    AppLog.diag("提示", "试听失败：${reason ?: "语音引擎未就绪，或合成超时"}")
                 }
             } finally {
                 _previewingVoice.value = false
@@ -923,7 +997,7 @@ class ChatViewModel(
                 }
             } catch (e: Exception) {
                 SecureLog.w("ChatViewModel", "editAiMessage failed: ${e.message}")
-                showToast("修改失败")
+                notifyProblem("修改失败")
             }
         }
     }
@@ -953,7 +1027,7 @@ class ChatViewModel(
                 }
             } catch (e: Exception) {
                 SecureLog.w("ChatViewModel", "retryVoice failed: ${e.message}")
-                showToast("重新合成失败")
+                notifyProblem("重新合成失败")
             }
         }
     }
@@ -1010,6 +1084,11 @@ class ChatViewModel(
                 SecureLog.d("ChatViewModel", "Image message sent, path=$imagePath")
                 ReplyQueue.submitImage(companionId, imagePath)
                 queued = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SecureLog.e("ChatViewModel", "sendImageMessage save failed", e)
+                notifyProblem("图片发送失败: ${e.message?.take(50) ?: "未知错误"}")
             } finally {
                 if (!queued) ReplyQueue.release(companionId)
             }
@@ -1043,7 +1122,8 @@ class ChatViewModel(
                 val aiContent = aiResponse.content
                 if (aiContent.startsWith("[TOAST]")) {
                     val toastMsg = aiContent.removePrefix("[TOAST]")
-                    ChatDebugLog.log("[VISION] TOAST branch hit, tryEmit result=${_events.tryEmit(ChatUiEvent.Error(toastMsg))}")
+                    ChatDebugLog.log("[VISION] TOAST branch hit")
+                    notifyProblem(toastMsg)
                     SecureLog.w("ChatViewModel", "AI image response is a toast: $toastMsg")
                 } else {
                     ChatDebugLog.log("[VISION] normal reply branch, calling finalizeResponse")
@@ -1065,9 +1145,9 @@ class ChatViewModel(
             SecureLog.e("ChatViewModel", "sendImageMessage failed", e)
             val rawMessage = e.message ?: "发送失败"
             if (rawMessage.startsWith("[TOAST]")) {
-                _events.tryEmit(ChatUiEvent.Error(rawMessage.removePrefix("[TOAST]")))
+                notifyProblem(rawMessage.removePrefix("[TOAST]"))
             } else {
-                _events.tryEmit(ChatUiEvent.Error(rawMessage))
+                notifyProblem(rawMessage)
                 // 错误消息仅通过UI事件展示，不存库——避免污染AI历史上下文
             }
         } finally {
@@ -1101,7 +1181,7 @@ class ChatViewModel(
 
     /**
      * 交给 ReplyQueue 的"干活的人"：队列轮到这个角色的回合时调用。
-     * 这些代码在应用级的队列协程里跑，不随聊天页销毁；错误提示发到本页的 events（页面已销毁时没人看，和以前一样）。
+     * 这些代码在应用级的队列协程里跑，不随聊天页销毁；出问题记进日志，本页开着时显示在顶部。
      */
     private val replyWorker = object : ReplyQueue.Worker {
         override suspend fun replyToText(messageId: Long) {
@@ -1111,13 +1191,15 @@ class ChatViewModel(
                 throw e
             } catch (e: Exception) {
                 SecureLog.e("ChatViewModel", "doSendMessage failed", e)
-                _events.tryEmit(ChatUiEvent.Error("消息发送失败: ${e.message?.take(50) ?: "未知错误"}"))
+                notifyProblem("消息发送失败: ${e.message?.take(50) ?: "未知错误"}")
             }
         }
 
         override suspend fun replyToImage(imagePath: String) = runImageReply(imagePath)
 
         override suspend fun regenerate(target: ChatMessage) = runRegenerate(target)
+
+        override suspend fun editAndReply(target: ChatMessage, newText: String) = runEditAndReply(target, newText)
     }
 
     // 必须放在所有属性初始化之后：登记完队列就可能立刻拿它去处理等着的回合
