@@ -43,9 +43,7 @@ object ReplyQueue {
         val typing: Boolean = false,
         /** 本地模式：这条消息在等上一轮摘要做完：显示"正在整理摘要…" */
         val summarizing: Boolean = false,
-        /** 正在重新生成 */
-        val regenerating: Boolean = false,
-        /** 文字生成期间：有回合占着位，或追问正在生成。此时发送键和"重新生成"置灰。 */
+        /** 文字生成期间：有回合占着位，或追问正在生成。此时发送键置灰、长按菜单打不开。 */
         val busy: Boolean = false
     )
 
@@ -59,12 +57,16 @@ object ReplyQueue {
 
         /** 重新生成：删掉最新一次回复（[target] 是其中一个气泡）并重新回复。 */
         suspend fun regenerate(target: ChatMessage)
+
+        /** 用户改了自己最新发的那条消息：改成 [newText] 后，它下面的回复全部重新生成。 */
+        suspend fun editAndReply(target: ChatMessage, newText: String)
     }
 
     private sealed interface Item {
         class Text(val messageId: Long) : Item
         class Image(val path: String) : Item
         class Regenerate(val target: ChatMessage) : Item
+        class Edit(val target: ChatMessage, val newText: String) : Item
     }
 
     private class FollowUp(val delayMs: Long, val block: suspend () -> Unit)
@@ -80,7 +82,7 @@ object ReplyQueue {
         @Volatile
         var worker: Worker? = null
 
-        /** 登记着的追问；只有队伍的协程会读写它（登记发生在回合里面）。 */
+        /** 登记着的追问：回合里登记，队伍协程等到时间执行；撤回时清掉。 */
         @Volatile
         var followUp: FollowUp? = null
 
@@ -137,9 +139,21 @@ object ReplyQueue {
     /** 已占位的用户图片消息（已存库）入队。 */
     fun submitImage(companionId: Long, imagePath: String) = submit(lane(companionId), Item.Image(imagePath))
 
-    /** 重新生成。忙着时什么也不做（界面上这时是置灰的）。 */
+    /** 重新生成。忙着时什么也不做（界面上这时打不开菜单）。 */
     fun submitRegenerate(companionId: Long, target: ChatMessage) {
         if (reserve(companionId)) submit(lane(companionId), Item.Regenerate(target))
+    }
+
+    /** 编辑自己的消息并重新回复。忙着时返回 false。 */
+    fun submitEdit(companionId: Long, target: ChatMessage, newText: String): Boolean {
+        if (!reserve(companionId)) return false
+        submit(lane(companionId), Item.Edit(target, newText))
+        return true
+    }
+
+    /** 撤回了这一轮：登记着还没发的追问作废。 */
+    fun cancelFollowUp(companionId: Long) {
+        lane(companionId).followUp = null
     }
 
     fun setTyping(companionId: Long, typing: Boolean) {
@@ -148,10 +162,6 @@ object ReplyQueue {
 
     fun setSummarizing(companionId: Long, summarizing: Boolean) {
         lane(companionId).state.update { it.copy(summarizing = summarizing) }
-    }
-
-    fun setRegenerating(companionId: Long, regenerating: Boolean) {
-        lane(companionId).state.update { it.copy(regenerating = regenerating) }
     }
 
     /**
@@ -184,6 +194,7 @@ object ReplyQueue {
                         is Item.Text -> runTurn(lane) { it.replyToText(item.messageId) }
                         is Item.Image -> runTurn(lane) { it.replyToImage(item.path) }
                         is Item.Regenerate -> runTurn(lane) { it.regenerate(item.target) }
+                        is Item.Edit -> runTurn(lane) { it.editAndReply(item.target, item.newText) }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -204,6 +215,7 @@ object ReplyQueue {
         if (followUp != null) {
             val deadline = System.currentTimeMillis() + followUp.delayMs
             while (System.currentTimeMillis() < deadline) {
+                if (lane.followUp !== followUp) return lane.channel.receive() // 被撤回作废了
                 val next = lane.channel.tryReceive()
                 if (next.isSuccess) {
                     lane.followUp = null
@@ -212,8 +224,10 @@ object ReplyQueue {
                 }
                 delay(ChatConstants.REPLY_QUEUE_POLL_INTERVAL_MS)
             }
-            lane.followUp = null
-            runFollowUp(lane, followUp)
+            if (lane.followUp === followUp) {
+                lane.followUp = null
+                runFollowUp(lane, followUp)
+            }
         }
         return lane.channel.receive()
     }
@@ -258,7 +272,7 @@ object ReplyQueue {
         } catch (e: Exception) {
             SecureLog.e(TAG, "回合处理失败 companion=${lane.companionId}", e)
         } finally {
-            lane.state.update { it.copy(typing = false, summarizing = false, regenerating = false) }
+            lane.state.update { it.copy(typing = false, summarizing = false) }
             finishTurn(lane)
         }
     }
