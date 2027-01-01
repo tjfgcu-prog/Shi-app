@@ -52,6 +52,9 @@ object ChatConstants {
 
     
 
+    /** 追问请求最多等多久（毫秒） */
+    const val FOLLOW_UP_TIMEOUT_MS = 20_000L
+
     /** 追问触发后的基础延迟 */
     const val FOLLOW_UP_BASE_DELAY_MS = 2000L
 
