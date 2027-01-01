@@ -1,6 +1,7 @@
 package com.lianyu.ai.feature.chat.reply
 
 import com.lianyu.ai.common.AppLog
+import com.lianyu.ai.common.BackgroundGeneration
 import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.common.SecureLog
 import com.lianyu.ai.database.model.ChatMessage
@@ -14,7 +15,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
  *
  * 规则：
  * - 每个角色同一时间只有一个回合（一条用户文字 / 一张图 / 一次重新生成），不能连发：
- *   回合开始前先 [reserve] 占位，忙着（含追问生成中）就占不到；界面这时发送键和「重新生成」是灰的。
+ *   回合开始前先 [reserve] 占位，忙着（含追问、后台主动消息生成中）就占不到；界面这时发送键是灰的、长按菜单打不开。
  * - 追问：回复完成后登记，等一小会儿；期间来了新消息就作废，一直没有新消息才发。
  *
  * 真正干活的代码（拼提示词、调模型、分段发送……）仍在聊天页那边，通过 [Worker] 交给队列调用；
@@ -39,11 +39,11 @@ object ReplyQueue {
 
     /** 一个角色当前的回复状态，聊天页据此显示。 */
     data class LaneState(
-        /** 正在生成/发送回复（含追问）：显示"对方正在输入…" */
+        /** 正在生成/发送回复（含追问、主动消息）：显示"对方正在输入…" */
         val typing: Boolean = false,
-        /** 本地模式：这条消息在等上一轮摘要做完：显示"正在整理摘要…" */
-        val summarizing: Boolean = false,
-        /** 文字生成期间：有回合占着位，或追问正在生成。此时发送键置灰、长按菜单打不开。 */
+        /** 本地模式：在本地模型队列里等着：显示"排队中"（在等自己的摘要时显示"正在整理摘要…"） */
+        val queued: Boolean = false,
+        /** 文字排队或生成期间。此时发送键置灰、长按菜单打不开。 */
         val busy: Boolean = false
     )
 
@@ -76,7 +76,7 @@ object ReplyQueue {
         val channel = Channel<Item>(capacity = 1)
         val state = MutableStateFlow(LaneState())
 
-        /** 保护下面的 [turnTaken] 和 [followUpRunning]。 */
+        /** 保护下面几个标记。 */
         val lock = Any()
 
         @Volatile
@@ -90,6 +90,10 @@ object ReplyQueue {
         var turnTaken = false
 
         var followUpRunning = false
+
+        /** 自己发起的生成：正在生成 / 在本地模型队列里等着。 */
+        var typing = false
+        var queued = false
     }
 
     private val scope = CoroutineScope(
@@ -100,10 +104,25 @@ object ReplyQueue {
 
     private val lanes = HashMap<Long, Lane>()
 
+    init {
+        // 后台主动消息开始/结束时，对应角色的状态跟着变
+        scope.launch {
+            BackgroundGeneration.state.collect {
+                val all = synchronized(lanes) { lanes.values.toList() }
+                all.forEach { lane -> synchronized(lane.lock) { publishLocked(lane) } }
+            }
+        }
+    }
+
     private fun log(msg: String) = AppLog.diag(TAG, "回复队列 · $msg")
 
     private fun lane(companionId: Long): Lane = synchronized(lanes) {
-        lanes.getOrPut(companionId) { Lane(companionId).also { runLane(it) } }
+        lanes.getOrPut(companionId) {
+            Lane(companionId).also {
+                synchronized(it.lock) { publishLocked(it) }
+                runLane(it)
+            }
+        }
     }
 
     // ── 给聊天页用的接口 ──
@@ -125,7 +144,7 @@ object ReplyQueue {
         synchronized(lane.lock) {
             if (isBusyLocked(lane)) return false
             lane.turnTaken = true
-            publishBusyLocked(lane)
+            publishLocked(lane)
         }
         return true
     }
@@ -157,11 +176,19 @@ object ReplyQueue {
     }
 
     fun setTyping(companionId: Long, typing: Boolean) {
-        lane(companionId).state.update { it.copy(typing = typing) }
+        val lane = lane(companionId)
+        synchronized(lane.lock) {
+            lane.typing = typing
+            publishLocked(lane)
+        }
     }
 
-    fun setSummarizing(companionId: Long, summarizing: Boolean) {
-        lane(companionId).state.update { it.copy(summarizing = summarizing) }
+    fun setQueued(companionId: Long, queued: Boolean) {
+        val lane = lane(companionId)
+        synchronized(lane.lock) {
+            lane.queued = queued
+            publishLocked(lane)
+        }
     }
 
     /**
@@ -178,11 +205,17 @@ object ReplyQueue {
         if (!lane.channel.trySend(item).isSuccess) finishTurn(lane)
     }
 
-    private fun isBusyLocked(lane: Lane): Boolean = lane.turnTaken || lane.followUpRunning
+    private fun isBusyLocked(lane: Lane): Boolean =
+        lane.turnTaken || lane.followUpRunning || lane.companionId in BackgroundGeneration.state.value
 
-    private fun publishBusyLocked(lane: Lane) {
-        val busy = isBusyLocked(lane)
-        lane.state.update { it.copy(busy = busy) }
+    private fun publishLocked(lane: Lane) {
+        // null = 没有后台主动消息；true = 在排队；false = 正在生成
+        val background = BackgroundGeneration.state.value[lane.companionId]
+        lane.state.value = LaneState(
+            typing = lane.typing || background == false,
+            queued = lane.queued || background == true,
+            busy = isBusyLocked(lane)
+        )
     }
 
     private fun runLane(lane: Lane) {
@@ -237,9 +270,9 @@ object ReplyQueue {
             // 用户刚点了发送（已占位、还没入队）：追问作废
             if (lane.turnTaken) return
             lane.followUpRunning = true
-            publishBusyLocked(lane)
+            lane.typing = true
+            publishLocked(lane)
         }
-        lane.state.update { it.copy(typing = true) }
         log("追问开始 companion=${lane.companionId}")
         try {
             followUp.block()
@@ -248,10 +281,10 @@ object ReplyQueue {
         } catch (e: Exception) {
             SecureLog.w(TAG, "追问失败 companion=${lane.companionId}: ${e.message}")
         } finally {
-            lane.state.update { it.copy(typing = false) }
             synchronized(lane.lock) {
                 lane.followUpRunning = false
-                publishBusyLocked(lane)
+                lane.typing = false
+                publishLocked(lane)
             }
         }
     }
@@ -272,7 +305,6 @@ object ReplyQueue {
         } catch (e: Exception) {
             SecureLog.e(TAG, "回合处理失败 companion=${lane.companionId}", e)
         } finally {
-            lane.state.update { it.copy(typing = false, summarizing = false) }
             finishTurn(lane)
         }
     }
@@ -280,7 +312,9 @@ object ReplyQueue {
     private fun finishTurn(lane: Lane) {
         synchronized(lane.lock) {
             lane.turnTaken = false
-            publishBusyLocked(lane)
+            lane.typing = false
+            lane.queued = false
+            publishLocked(lane)
         }
     }
 }
