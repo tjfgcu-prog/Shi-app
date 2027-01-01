@@ -18,6 +18,11 @@ import com.lianyu.ai.network.tts.TtsTextSplitter
 import com.lianyu.ai.common.BracketText
 import com.lianyu.ai.database.model.MessageType
 import com.lianyu.ai.common.AppSettingsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
@@ -95,16 +100,16 @@ class AiResponseFinalizer(
         // 分段发送：将AI回复拆分为多条短消息，模拟真人连续发送。
         // 人物设置里开了"消息合并"、或正在用 Breeze 语音（逐句合成太慢）时不拆，整条回复放在一个气泡里。
         // 语音回复模式下，每段再按单个气泡的字数上限二次切分
-        val breezeVoice = chatTtsController.isBreezeVoiceReply()
+        // 没选自添加的音色时不出语音，也就不必为语音合并
+        val breezeVoice = chatTtsController.isBreezeVoiceReply() && !chatTtsController.missingVoice()
         val rawSegments = if (settings.mergeMessages || breezeVoice) {
             listOf(processedText.trim())
         } else {
             splitIntoSegments(processedText)
         }
-        val segments = if (chatTtsController.isVoiceReplyEnabled()) {
-            // Breeze 合成很慢（见 TtsTextSplitter.BREEZE_MAX_CHARS），单个气泡别太长，免得一次要等好几分钟
-            val maxChars = if (breezeVoice) TtsTextSplitter.BREEZE_MAX_CHARS else VOICE_CHUNK_MAX_CHARS
-            rawSegments.flatMap { TtsTextSplitter.split(it, maxChars) }
+        // Breeze：整条回复一个气泡、一条语音，引擎只调用一次
+        val segments = if (chatTtsController.isVoiceReplyEnabled() && !breezeVoice) {
+            rawSegments.flatMap { TtsTextSplitter.split(it, VOICE_CHUNK_MAX_CHARS) }
         } else {
             rawSegments
         }
@@ -198,8 +203,7 @@ class AiResponseFinalizer(
             val history = contextResolver.getShortHistoryForAi(companionId, shortLimit = ChatConstants.SHORT_HISTORY_LIMIT)
             // 取 companion 数据用于 AI 调用——通过回调从 ChatViewModel 获取
             val companionInfo = companionInfoProvider?.invoke() ?: return@scheduleFollowUp
-            val followUp = aiService.generateFollowUpQuestion(
-                companionInfo, history.map { msg ->
+            val historyForAi = history.map { msg ->
                     com.lianyu.ai.domain.AiChatMessage(
                         isFromUser = msg.isFromUser,
                         content = msg.content,
@@ -209,8 +213,13 @@ class AiResponseFinalizer(
                         else com.lianyu.ai.domain.AiMessageType.TEXT,
                         companionId = companionId
                     )
-                }, aiContent
-            ) ?: return@scheduleFollowUp
+                }
+            // 追问只是附加的一句，最多等 20 秒。网络请求打不断，超时就丢开不管
+            val request = followUpScope.async {
+                aiService.generateFollowUpQuestion(companionInfo, historyForAi, aiContent)
+            }
+            val followUp = withTimeoutOrNull(ChatConstants.FOLLOW_UP_TIMEOUT_MS) { request.await() }
+                ?: return@scheduleFollowUp
 
             val followUpMsg = buildAiMessage(followUp)
             val msgId = chatRepository.sendMessageAndGetId(followUpMsg)
@@ -240,8 +249,10 @@ class AiResponseFinalizer(
      * 合成失败或超时则语音条位置显示"对方还在思考"，长按可重新合成。
      * 队列是进程级的，用户切走聊天页后合成仍会继续。
      */
-    private fun scheduleVoiceUpgrade(messageId: Long, text: String) {
+    private suspend fun scheduleVoiceUpgrade(messageId: Long, text: String) {
         if (!chatTtsController.isVoiceReplyEnabled()) return
+        // Breeze 没选自添加的音色：只显示文字（不用模型原声）
+        if (chatTtsController.missingVoice()) return
         // 清洗后没有可朗读内容（纯动作描写、纯表情等）：没东西可合成，消息保持文字，不进队列
         if (!chatTtsController.hasSpeakableText(text)) return
         VoiceSynthQueue.enqueue(messageId, companionId, text, chatTtsController, chatRepository)
@@ -285,4 +296,9 @@ class AiResponseFinalizer(
 
     // companionInfoProvider 由 ChatViewModel 注入，用于 triggerFollowUp 获取当前 companion 数据
     var companionInfoProvider: (() -> com.lianyu.ai.domain.AiCompanionInfo?)? = null
+
+    private companion object {
+        /** 追问请求在这里跑：超时放弃等待后它自己结束 */
+        val followUpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 }

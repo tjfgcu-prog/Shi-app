@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ApplicationScopeProvider
 import com.lianyu.ai.common.ChatConstants
+import com.lianyu.ai.common.LocalModelQueue
 
 import com.lianyu.ai.common.RolePromptProvider
 import com.lianyu.ai.common.SecureLog
@@ -21,6 +22,7 @@ import com.lianyu.ai.database.model.CompanionEntity
 import com.lianyu.ai.database.model.MessageType
 import com.lianyu.ai.database.repository.ApiConfigRepository
 import com.lianyu.ai.database.repository.ChatRepository
+import com.lianyu.ai.database.repository.filterDecrypted
 import com.lianyu.ai.database.repository.CompanionRepository
 import com.lianyu.ai.database.repository.UserRepository
 import com.lianyu.ai.feature.chat.data.ChatContextResolver
@@ -61,8 +63,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -227,17 +227,6 @@ class ChatViewModel(
     // 回复状态（正在输入 / 整理摘要 / 重新生成 / 忙）住在进程级的 ReplyQueue 里：
     // 退出再进聊天页时，新页面一订阅就恢复，不会因为页面销毁而丢。
     val replyState: StateFlow<ReplyQueue.LaneState> = ReplyQueue.state(companionId)
-
-    // 本地模式：上一轮触发的摘要还没做完时，这条消息要先等它，期间聊天里显示「正在整理摘要…」
-    private suspend fun awaitLocalSummary() {
-        if (!summaryProvider.localSummaryBusy.value) return
-        ReplyQueue.setSummarizing(companionId, true)
-        try {
-            summaryProvider.awaitLocalSummaryIdle()
-        } finally {
-            ReplyQueue.setSummarizing(companionId, false)
-        }
-    }
 
     /** 取角色资料。刚进聊天页、资料还没加载完时直接查库，免得队列里等着的回合撞上"还没加载"。 */
     private suspend fun currentCompanion(): CompanionEntity? =
@@ -630,13 +619,10 @@ class ChatViewModel(
             return@doSendMessage
         }
 
-        // 本地模式：摘要排队中就先等它做完（超时或失败会放行，不会卡住聊天）；云端摘要在后台并行，不等
-        if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
-
         turnState.reset()
         val history = contextResolver.getHistoryForAi(companionId)
             .filterNot { !it.isFromUser && it.content.replace("\u200B", "").isBlank() }
-        // 等摘要期间这条可能已经被撤回
+        // 这条可能已经随聊天记录一起被清空
         if (history.none { it.id == messageId }) return
 
         val chatSettings = chatDetailSettingsStore.getSettings(companionId)
@@ -655,8 +641,8 @@ class ChatViewModel(
     private suspend fun summarizeEarlierRounds() {
         try {
             val coveredUntil = summaryProvider.getCoveredUntil(companionId)
-            val recent = contextResolver.getShortHistoryForAi(companionId, HISTORY_SCAN_FETCH)
-                .filter { it.timestamp > coveredUntil }
+            val recent = chatRepository.getMessagesAfterSync(companionId, coveredUntil, HISTORY_SCAN_FETCH)
+                .filterDecrypted()
             val earlier = splitIntoRounds(recent).dropLast(1)
                 .filter { round -> round.any { it.isFromUser } }
             if (earlier.isEmpty()) return
@@ -665,7 +651,11 @@ class ChatViewModel(
                 SummaryRound(user.summaryText(), replies.summaryText())
             }
             val name = currentCompanion()?.name ?: "角色"
-            summaryProvider.summarizeRounds(companionId, name, rounds, coveredUntil, earlier.last().last().timestamp)
+            val self = userRepository?.getEffectiveSelfProfile(companionId)
+            summaryProvider.summarizeRounds(
+                companionId, name, self?.name.orEmpty(), self?.note.orEmpty(),
+                rounds, coveredUntil, earlier.last().last().timestamp
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -704,9 +694,7 @@ class ChatViewModel(
             // 严格跟随全局模式：本地模式只走本地模型，云端模式只走云端 API，互不回退
             val localMode = appSettingsStore.getAiModeLocal()
             val aiResponse = if (localMode) {
-                AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                    generateWithLocalModel(companion)
-                } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
+                AiResponse(content = generateLocalQueued(companion))
             } else {
                 val historyForAi = history.toAiChatMessages()
                 val companionInfo = companion.toAiCompanionInfo()
@@ -747,6 +735,22 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * 进本地模型队列生成（摘要优先，其余按先后），排队期间顶部显示"排队中"或"正在整理摘要"。
+     * 超时从轮到自己、引擎空出来之后才开始算。
+     */
+    private suspend fun generateLocalQueued(companion: CompanionEntity): String =
+        LocalModelQueue.withTurn(
+            LocalModelQueue.Priority.TEXT,
+            onQueued = { ReplyQueue.setQueued(companionId, true) },
+            onStart = { ReplyQueue.setQueued(companionId, false) }
+        ) {
+            ServiceRegistry.get(LocalModelProvider::class.java)?.awaitIdle()
+            runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
+                generateWithLocalModel(companion)
+            } ?: throw java.util.concurrent.TimeoutException("Local model timeout")
+        }
+
     // [P2-8] 回复落地处理器抽取为独立类 AiResponseFinalizer，主类保留委托存根
     private val responseFinalizer = AiResponseFinalizer(
         companionId = companionId,
@@ -782,8 +786,8 @@ class ChatViewModel(
     }
 
     /**
-     * 撤回最新一轮：[message] 是这一轮里自己发的那条，它和下面对方的回复一起从聊天记录删掉，
-     * 这几条的语音合成取消、语音文件删掉。更早的轮次不能撤回。摘要里已经摘进去的不管。
+     * 撤回最新一轮：[message] 是这一轮里自己发的那条，它和下面对方的回复一起彻底删掉
+     * （语音、图片文件也删），之后不会再进 AI 参考、聊天记录和摘要。更早的轮次不能撤回。
      * 放在应用级作用域里做：撤回后马上退出聊天页也不会被取消。
      */
     fun recallMessage(message: ChatMessage) {
@@ -792,14 +796,10 @@ class ChatViewModel(
             try {
                 ReplyQueue.cancelFollowUp(companionId)
                 // 直接读库：解不开密的那几条也要跟着删掉
-                val recent = chatRepository.getRecentMessagesSync(companionId, HISTORY_SCAN_FETCH)
-                val index = recent.indexOfLast { it.id == message.id }
-                if (index < 0 || recent.drop(index + 1).any { it.isFromUser }) return@launch
-                recent.drop(index).forEach {
-                    VoiceSynthQueue.discard(it.id)
-                    chatRepository.deleteMessage(it)
-                    if (it.type == MessageType.VOICE) VoiceAudioStore.delete(it.linkString)
-                }
+                val from = chatRepository.getMessagesAfterSync(companionId, message.timestamp - 1, HISTORY_SCAN_FETCH)
+                val index = from.indexOfFirst { it.id == message.id }
+                if (index < 0 || from.drop(index + 1).any { it.isFromUser }) return@launch
+                deleteMessages(from.drop(index))
                 SecureLog.d("ChatViewModel", "已撤回最新一轮: id=${message.id}")
             } catch (e: CancellationException) {
                 throw e
@@ -812,8 +812,23 @@ class ChatViewModel(
         }
     }
 
+    /** 彻底删掉这几条消息：取消语音合成、删记录、删语音和图片文件。 */
+    private suspend fun deleteMessages(messages: List<ChatMessage>) {
+        messages.forEach {
+            VoiceSynthQueue.discard(it.id)
+            chatRepository.deleteMessage(it)
+            val file = it.linkString
+            when {
+                file.isNullOrBlank() -> Unit
+                it.type == MessageType.VOICE -> VoiceAudioStore.delete(file)
+                it.type == MessageType.IMAGE -> java.io.File(file).delete()
+                else -> Unit
+            }
+        }
+    }
+
     /**
-     * 重新生成最新一次回复（[targetMessage] 是其中一个气泡）：这次回复的气泡全部换掉。
+     * 重新生成最新一次回复（[targetMessage] 是其中一个气泡）：这次回复的气泡先全部删掉再重新回。
      *
      * 交给进程级的 ReplyQueue 处理，退出聊天页后仍能完成。
      * 文字生成期间打不开菜单，更早的回复也没有"重新生成"；这里再挡一次。
@@ -823,7 +838,7 @@ class ChatViewModel(
     }
 
     /**
-     * 用户改了自己最新发的那条消息：它下面的回复全部重新生成。没改或改成空的什么都不做。
+     * 用户改了自己最新发的那条消息：它下面的回复全部删掉重新生成。没改或改成空的什么都不做。
      * 同样交给 ReplyQueue。
      */
     fun editUserMessage(message: ChatMessage, newText: String) {
@@ -832,10 +847,23 @@ class ChatViewModel(
         if (!ReplyQueue.submitEdit(companionId, message, text)) notifyProblem(BUSY_HINT)
     }
 
+    /** 重试：最新发的那条下面没有回复时（生成失败、中途划掉了 App），让对方重新看这条再回。 */
+    fun retryMessage(message: ChatMessage) {
+        if (!message.isFromUser) return
+        val isImage = message.type == MessageType.IMAGE
+        if (isImage && isLocalMode.value) {
+            notifyProblem("本地模式不能看图片，切到云端模式再重试")
+            return
+        }
+        if (!reserveReply()) return
+        if (isImage) ReplyQueue.submitImage(companionId, message.content)
+        else ReplyQueue.submitText(companionId, message.id)
+    }
+
     /** 重新生成的实际流程，由 ReplyQueue 在轮到它时调用。 */
     private suspend fun runRegenerate(targetMessage: ChatMessage) {
         if (!readyToReplace()) return
-        val reply = latestReply(contextResolver.getShortHistoryForAi(companionId, HISTORY_SCAN_FETCH))
+        val reply = latestReply(chatRepository.getMessagesAfterSync(companionId, 0L, HISTORY_SCAN_FETCH))
         if (reply.none { it.id == targetMessage.id }) return
         replaceReply(reply, logMessage = "重新生成回复: 换掉 ${reply.size} 条", failureHint = "重新生成失败")
     }
@@ -843,22 +871,16 @@ class ChatViewModel(
     /** 编辑后重新回复的实际流程，由 ReplyQueue 在轮到它时调用。 */
     private suspend fun runEditAndReply(target: ChatMessage, newText: String) {
         if (!readyToReplace()) return
-        val recent = contextResolver.getShortHistoryForAi(companionId, HISTORY_SCAN_FETCH)
+        val recent = chatRepository.getMessagesAfterSync(companionId, 0L, HISTORY_SCAN_FETCH)
         val index = recent.indexOfLast { it.id == target.id }
         // 只能改最新一轮里自己的那条
         if (index < 0 || !recent[index].isFromUser || recent.drop(index + 1).any { it.isFromUser }) return
-        val original = recent[index]
         val reply = recent.drop(index + 1)
-        chatRepository.updateMessageContent(original.id, newText)
-        replaceReply(
-            reply,
-            logMessage = "编辑后重新回复: 换掉 ${reply.size} 条",
-            failureHint = "编辑没成功，已恢复原样",
-            onFailure = { chatRepository.updateMessageContent(original.id, original.content) }
-        )
+        chatRepository.updateMessageContent(target.id, newText)
+        replaceReply(reply, logMessage = "编辑后重新回复: 换掉 ${reply.size} 条", failureHint = "重新回复失败")
     }
 
-    /** 换回复之前：当前模式能不能生成（不能就提示，什么都不改），本地模式等排队中的摘要做完。 */
+    /** 换回复之前：当前模式能不能生成（不能就提示，什么都不改）。 */
     private suspend fun readyToReplace(): Boolean {
         turnState.reset()
         val hint = blockedHint()
@@ -866,27 +888,14 @@ class ChatViewModel(
             notifyProblem(hint)
             return false
         }
-        if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
         return true
     }
 
-    /**
-     * 把最新一次回复 [old] 换成新生成的。没生成出来就把 [old] 放回去并执行 [onFailure]，
-     * 不然这次回复就没了。
-     */
-    private suspend fun replaceReply(
-        old: List<ChatMessage>,
-        logMessage: String,
-        failureHint: String,
-        onFailure: suspend () -> Unit = {}
-    ) {
-        var generated = false
+    /** 先把 [old] 这次回复彻底删掉，再生成新的。没生成出来就长按自己那条点"重试"。 */
+    private suspend fun replaceReply(old: List<ChatMessage>, logMessage: String, failureHint: String) {
         ReplyQueue.setTyping(companionId, true)
         try {
-            old.forEach {
-                VoiceSynthQueue.discard(it.id)
-                chatRepository.deleteMessage(it)
-            }
+            deleteMessages(old)
             val history = contextResolver.getHistoryForAi(companionId)
                 .filterNot { !it.isFromUser && it.content.replace("\u200B", "").isBlank() }
             val companion = currentCompanion()
@@ -895,9 +904,7 @@ class ChatViewModel(
             // 同样严格跟随全局模式
             val localMode = appSettingsStore.getAiModeLocal()
             val aiResponse = if (localMode) {
-                AiResponse(content = runInterruptibleSafe(timeoutMs = TimeoutBudgets.CHAT_VM_LOCAL_MODEL_TIMEOUT_MS) {
-                    generateWithLocalModel(companion)
-                } ?: throw java.util.concurrent.TimeoutException("Local model timeout"))
+                AiResponse(content = generateLocalQueued(companion))
             } else {
                 withTimeoutOrNull(TimeoutBudgets.CHAT_VM_API_TIMEOUT_MS) {
                     aiService.sendMessage(companion.toAiCompanionInfo(), history.toAiChatMessages(), settings.stickerProbability)
@@ -907,8 +914,6 @@ class ChatViewModel(
                 notifyProblem(aiResponse.content.removePrefix("[TOAST]"))
                 return
             }
-
-            generated = true
             responseFinalizer.finalizeResponse(
                 aiContent = aiResponse.content,
                 reasoning = aiResponse.reasoningContent,
@@ -921,14 +926,6 @@ class ChatViewModel(
             SecureLog.e("ChatViewModel", failureHint, e)
             notifyProblem("$failureHint: ${e.message?.removePrefix("[TOAST]")?.take(50) ?: "未知错误"}")
         } finally {
-            if (generated) {
-                old.filter { it.type == MessageType.VOICE }.forEach { VoiceAudioStore.delete(it.linkString) }
-            } else {
-                withContext(NonCancellable) {
-                    old.forEach { chatRepository.sendMessage(it) }
-                    onFailure()
-                }
-            }
             ReplyQueue.setTyping(companionId, false)
         }
     }
@@ -961,7 +958,7 @@ class ChatViewModel(
                     } else {
                         com.lianyu.ai.network.tts.SherpaLocalTtsProvider.lastError
                     }
-                    AppLog.diag("提示", "试听失败：${reason ?: "语音引擎未就绪，或合成超时"}")
+                    AppLog.diag("提示", "试听失败：${reason ?: "语音引擎未就绪"}")
                 }
             } finally {
                 _previewingVoice.value = false
@@ -992,7 +989,10 @@ class ChatViewModel(
                 }
                 // 旧的"对方还在思考"跟着旧语音一起作废
                 VoiceSynthState.clear(message.id)
-                if (chatTtsController.isVoiceReplyEnabled() && chatTtsController.hasSpeakableText(text)) {
+                // Breeze 没选自添加的音色时只保留文字
+                if (chatTtsController.isVoiceReplyEnabled() && chatTtsController.hasSpeakableText(text) &&
+                    !chatTtsController.missingVoice()
+                ) {
                     VoiceSynthQueue.enqueue(message.id, companionId, text, chatTtsController, chatRepository)
                 }
             } catch (e: Exception) {
@@ -1016,6 +1016,10 @@ class ChatViewModel(
         if (text.isEmpty()) return
         chatBackgroundScope.launch {
             try {
+                if (chatTtsController.missingVoice()) {
+                    notifyProblem("没有选定自添加的音色，不能合成")
+                    return@launch
+                }
                 if (wasVoice) {
                     chatRepository.replaceMessageWithText(message.id, text)
                     VoiceAudioStore.delete(message.linkString)
