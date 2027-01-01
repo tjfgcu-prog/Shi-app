@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 
 import com.lianyu.ai.common.AppForegroundTracker
+import com.lianyu.ai.common.BackgroundGeneration
 import com.lianyu.ai.common.AppSettingsStore
 import com.lianyu.ai.common.ChatConstants
 import com.lianyu.ai.common.ChatDetailSettingsDataStoreProvider
@@ -104,31 +105,36 @@ class YandereMessageWorker(
                     markIdleTriggerNow(context, companionItem.id)
                 }
 
-                val messageContent = aiServiceProvider.generateYandereMessage(
-                    companionItem.toAiCompanionInfo(),
-                    recentMessages.toAiChatMessages()
-                ) ?: continue
+                // 生成期间这个角色算"正在回复"：聊天页发送键置灰、顶部显示状态
+                BackgroundGeneration.track(companionItem.id) { setQueued ->
+                    val messageContent = inLocalQueue(context, setQueued) {
+                        aiServiceProvider.generateYandereMessage(
+                            companionItem.toAiCompanionInfo(),
+                            recentMessages.toAiChatMessages()
+                        )
+                    } ?: return@track
 
-                val segments = splitIntoSegments(messageContent)
-                for ((index, segment) in segments.withIndex()) {
-                    if (index > 0) {
-                        delay(Random.nextLong(1000L, 2000L))
+                    val segments = splitIntoSegments(messageContent)
+                    for ((index, segment) in segments.withIndex()) {
+                        if (index > 0) {
+                            delay(Random.nextLong(1000L, 2000L))
+                        }
+                        val message = ChatMessage(
+                            companionId = companionItem.id,
+                            content = segment,
+                            isFromUser = false
+                        )
+                        chatMessageDao.insertMessage(ChatMessageCrypto.encryptForStorage(message))
                     }
-                    val message = ChatMessage(
-                        companionId = companionItem.id,
-                        content = segment,
-                        isFromUser = false
-                    )
-                    chatMessageDao.insertMessage(ChatMessageCrypto.encryptForStorage(message))
-                }
 
-                if (!AppForegroundTracker.isInForeground && segments.isNotEmpty()) {
-                    NotificationHelper.showCompanionMessageNotification(
-                        context,
-                        companionItem.name,
-                        segments.first(),
-                        companionItem.id
-                    )
+                    if (!AppForegroundTracker.isInForeground && segments.isNotEmpty()) {
+                        NotificationHelper.showCompanionMessageNotification(
+                            context,
+                            companionItem.name,
+                            segments.first(),
+                            companionItem.id
+                        )
+                    }
                 }
             }
 

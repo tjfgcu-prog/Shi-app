@@ -22,6 +22,7 @@ import com.lianyu.ai.domain.AiMessageType
 import com.lianyu.ai.domain.ProactiveMessageSettings
 import com.lianyu.ai.domain.ServiceRegistry
 import com.lianyu.ai.common.AppForegroundTracker
+import com.lianyu.ai.common.BackgroundGeneration
 
 import com.lianyu.ai.common.ChatDetailSettingsDataStoreProvider
 import com.lianyu.ai.common.ChatConstants
@@ -131,31 +132,35 @@ class CompanionMessageWorker(
                 }
 
                 val domainSettings = settings.toDomain()
-                val messageContent = aiServiceProvider.generateProactiveMessage(companionItem.toAiCompanionInfo(), recentMessages.toAiChatMessages(), domainSettings)
-                    ?: continue
+                // 生成期间这个角色算"正在回复"：聊天页发送键置灰、顶部显示状态
+                BackgroundGeneration.track(companionItem.id) { setQueued ->
+                    val messageContent = inLocalQueue(context, setQueued) {
+                        aiServiceProvider.generateProactiveMessage(companionItem.toAiCompanionInfo(), recentMessages.toAiChatMessages(), domainSettings)
+                    } ?: return@track
 
-                val segments = splitIntoSegments(messageContent)
+                    val segments = splitIntoSegments(messageContent)
 
-                for ((index, segment) in segments.withIndex()) {
-                    if (index > 0) {
-                        delay(Random.nextLong(1000L, 2000L))
+                    for ((index, segment) in segments.withIndex()) {
+                        if (index > 0) {
+                            delay(Random.nextLong(1000L, 2000L))
+                        }
+
+                        val message = ChatMessage(
+                            companionId = companionItem.id,
+                            content = segment,
+                            isFromUser = false
+                        )
+                        chatMessageDao.insertMessage(ChatMessageCrypto.encryptForStorage(message))
                     }
 
-                    val message = ChatMessage(
-                        companionId = companionItem.id,
-                        content = segment,
-                        isFromUser = false
-                    )
-                    chatMessageDao.insertMessage(ChatMessageCrypto.encryptForStorage(message))
-                }
-
-                if (!AppForegroundTracker.isInForeground && segments.isNotEmpty()) {
-                    NotificationHelper.showCompanionMessageNotification(
-                        context,
-                        companionItem.name,
-                        segments.first(),
-                        companionItem.id
-                    )
+                    if (!AppForegroundTracker.isInForeground && segments.isNotEmpty()) {
+                        NotificationHelper.showCompanionMessageNotification(
+                            context,
+                            companionItem.name,
+                            segments.first(),
+                            companionItem.id
+                        )
+                    }
                 }
             }
 
