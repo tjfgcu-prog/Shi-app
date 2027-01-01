@@ -33,7 +33,7 @@ import java.io.File
  *   - qwen3-tts-tokenizer-12hz.gguf  音频 codec（用官方文件名，CrispASR 会在模型旁边按这个名字自动找；必须用 F16 版）
  *   - voices/<编号>.wav  自定义音色的参考录音（可以有多段）；名字、文字稿和时长存在 SharedPreferences。
  *     语音设置页"选定"的那个是所有角色的默认音色，角色可以另选（见 [synthesize] 的 voiceId）。
- *     没有选定、角色也没另选时用模型自带的声音。
+ *     没有选定、角色也没另选时不合成（不用模型原声）。
  *
  * 加载：设置页开关打开 = 加载进内存；关闭 = 释放内存（不删文件）。
  * 加载状态不落盘：进程重启后回到"未加载"，之后第一次真正用到语音时会自动加载（见 [ensureLoaded]），
@@ -116,7 +116,7 @@ object CrispAsrTtsEngine {
     @Volatile private var api: CrispAsrNative? = null
     @Volatile private var session: Pointer? = null
     @Volatile private var sampleRate: Int = 24000
-    /** 当前会话里设置着的自定义音色；null = 模型自带声音。只在持有 [mutex] 时改。 */
+    /** 当前会话里设置着的自定义音色；null = 还没设（合成前一定会设上自添加的音色）。只在持有 [mutex] 时改。 */
     @Volatile private var appliedVoiceId: String? = null
     @Volatile private var nativeLogFile: File? = null
     @Volatile private var backendName: String? = null
@@ -180,9 +180,13 @@ object CrispAsrTtsEngine {
         return id?.takeIf { wanted -> voices.any { it.id == wanted } }
     }
 
+    /** 有没有可用的自添加音色（角色另选的，或语音页选定的）。 */
+    fun hasUsableVoice(context: Context, requested: String?): Boolean =
+        effectiveVoiceId(context.applicationContext, requested) != null
+
     /**
      * 这次合成应该用哪个音色：角色另选的（还在库里的话）优先，其次语音页选定的；
-     * 都没有返回 null（模型自带声音）。
+     * 都没有返回 null（不合成）。
      */
     private fun effectiveVoiceId(context: Context, requested: String?): String? {
         val voices = readVoices(context)
@@ -361,7 +365,7 @@ object CrispAsrTtsEngine {
     }
 
     /**
-     * 打开模型会话并设置音色（[voiceId] = null 用模型自带声音）。调用方必须已持有 [mutex] 且当前没有会话。
+     * 打开模型会话并设置音色（[voiceId] = null 先不设）。调用方必须已持有 [mutex] 且当前没有会话。
      * 失败不抛异常，原因写在 [state] 的 error 里。
      */
     private fun openSessionLocked(app: Context, voiceId: String?) {
@@ -433,7 +437,7 @@ object CrispAsrTtsEngine {
     }
 
     /**
-     * 合成前把会话的音色换成 [wanted]（null = 模型自带声音）。调用方必须已持有 [mutex]。
+     * 合成前把会话的音色换成 [wanted]（null = 不带音色的新会话，只在加载时用）。调用方必须已持有 [mutex]。
      * 先试直接换；换回自带声音（没有"取消音色"的接口）或直接换失败时，关掉会话重新打开。
      */
     private fun switchVoiceLocked(app: Context, wanted: String?) {
@@ -590,7 +594,7 @@ object CrispAsrTtsEngine {
     }
 
     /**
-     * 从音色库删除一个音色。删掉的是选定的那个时**不自动选别的**，回到"未选定"（模型自带声音），
+     * 从音色库删除一个音色。删掉的是选定的那个时**不自动选别的**，回到"未选定"（这时不合成），
      * 由用户自己再点；另选了它的角色回到跟随默认。
      */
     fun deleteVoice(context: Context, voiceId: String) {
@@ -660,15 +664,17 @@ object CrispAsrTtsEngine {
      * [voiceId] 是角色另选的音色，null = 跟随语音页选定的。音色和当前不一样时先切换。
      * 返回（每段各自的单声道 PCM -1..1，采样率）。必须先 [load]。
      */
-    suspend fun synthesize(context: Context, texts: List<String>, voiceId: String?): Pair<List<FloatArray>, Int> = mutex.withLock {
+    suspend fun synthesize(context: Context, text: String, voiceId: String?): Pair<FloatArray, Int> = mutex.withLock {
         if (session == null) throw IllegalStateException("Breeze 模型未加载，请先在语音设置里打开开关")
         _state.update { it.copy(synthesizing = true) }
         try {
             val app = context.applicationContext
-            switchVoiceLocked(app, effectiveVoiceId(app, voiceId))
+            val voice = effectiveVoiceId(app, voiceId)
+                ?: throw IllegalStateException("没有选定自添加的音色（不用模型原声），请到语音页添加并选定")
+            switchVoiceLocked(app, voice)
             val s = session ?: throw IllegalStateException("Breeze 模型未加载，请先在语音设置里打开开关")
             val lib = api ?: throw IllegalStateException("原生库未初始化")
-            texts.map { synthesizeOneLocked(s, lib, it) } to sampleRate
+            synthesizeOneLocked(s, lib, text) to sampleRate
         } finally {
             _state.update { it.copy(synthesizing = false) }
         }

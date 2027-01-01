@@ -6,13 +6,6 @@ package com.lianyu.ai.network.tts
  */
 object TtsTextSplitter {
 
-    /**
-     * Breeze 单段最多多少字。
-     * 这台手机上 Breeze 每个字约 2~8 秒，再加每次约 17 秒的固定开销，
-     * 段越长越容易超时；聊天里单个语音气泡和合成时的单段都用这个上限。
-     */
-    const val BREEZE_MAX_CHARS = 35
-
     private val CUT_CHARS = charArrayOf('。', '！', '？', '\n', '，')
 
     fun split(text: String, maxChars: Int): List<String> {

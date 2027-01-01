@@ -2,8 +2,14 @@ package com.lianyu.ai.network.tts
 
 import android.content.Context
 import com.lianyu.ai.common.SecureLog
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 
 class TtsService(private val context: Context) {
@@ -72,7 +78,7 @@ class TtsService(private val context: Context) {
         speed: Float? = null,
         localSid: Int? = null,
         breezeVoiceId: String? = null
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = runGuarded(text.length) {
         try {
             if (currentProvider == TtsProvider.ANDROID && !androidTts.isInitialized()) {
                 androidTts.initialize(context)
@@ -100,6 +106,28 @@ class TtsService(private val context: Context) {
         }
     }
 
+    /** 当前引擎是 Breeze 且没有可用的自添加音色：这时不合成（不用模型原声）。 */
+    fun missingVoice(breezeVoiceId: String?): Boolean =
+        currentProvider == TtsProvider.BREEZE && !CrispAsrTtsEngine.hasUsableVoice(context, breezeVoiceId)
+
+    /**
+     * 全 app 一次只合成一条，正常情况不限时。超过 [TtsStuck.limitMs] 还没结果就判为卡死：
+     * 原生合成打不断，只能放弃等待。调用方取消（比如离开页面）不影响正在做的这一条。
+     */
+    private suspend fun runGuarded(chars: Int, block: suspend () -> String?): String? =
+        synthScope.async {
+            synthMutex.withLock {
+                if (TtsStuck.stuck.value) return@withLock null
+                val work = synthScope.async { block() }
+                val result = withTimeoutOrNull(TtsStuck.limitMs(chars)) { work.await() }
+                if (!work.isCompleted) {
+                    TtsStuck.mark()
+                    SecureLog.e("TtsService", "合成超过上限仍无结果，判为卡死 chars=$chars")
+                }
+                result
+            }
+        }.await()
+
     fun getVoices(provider: TtsProvider = currentProvider): List<TtsVoice> {
         return providers[provider]?.getVoices() ?: emptyList()
     }
@@ -125,13 +153,14 @@ class TtsService(private val context: Context) {
         }
     }
 
-    suspend fun testWithSampleText(provider: TtsProvider = currentProvider, text: String = "你好，这是一个语音合成测试。"): String? {
-        return try {
+    suspend fun testWithSampleText(provider: TtsProvider = currentProvider, text: String = "你好，这是一个语音合成测试。"): String? =
+        runGuarded(text.length) {
+        try {
             if (provider == TtsProvider.ANDROID && !androidTts.isInitialized()) {
                 androidTts.initialize(context)
             }
 
-            val p = providers[provider] ?: return null
+            val p = providers[provider] ?: return@runGuarded null
             if (p is ConfigurableTtsProvider) {
                 p.updateConfig(currentConfig)
             }
@@ -142,9 +171,12 @@ class TtsService(private val context: Context) {
             SecureLog.e("TtsService", "Test synthesis failed", e)
             null
         }
-    }
+        }
 
     companion object {
+        private val synthScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val synthMutex = Mutex()
+
         @Volatile
         private var instance: TtsService? = null
 

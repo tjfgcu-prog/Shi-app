@@ -4,10 +4,8 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.lianyu.ai.common.SecureLog
-import com.lianyu.ai.common.TimeoutBudgets
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -19,8 +17,9 @@ class AndroidTtsProvider : TtsProviderInterface {
     @Volatile private var ready: Boolean = false
 
     override suspend fun synthesize(context: Context, text: String, voiceId: String?): String? {
-        val result = withTimeoutOrNull(TimeoutBudgets.TTS_SYNTH_MS) {
-            val t = tts ?: run { if (lastDiagnostic == null) lastDiagnostic = "系统语音引擎尚未初始化"; return@withTimeoutOrNull null }
+        // 不限时：系统引擎一直不回调时，由 TtsService 的卡死判定兜底
+        val result = run speak@{
+            val t = tts ?: run { if (lastDiagnostic == null) lastDiagnostic = "系统语音引擎尚未初始化"; return@speak null }
             val deferred = CompletableDeferred<Unit>()
             val succeeded = AtomicBoolean(false)
 
@@ -53,13 +52,13 @@ class AndroidTtsProvider : TtsProviderInterface {
                 if (queueResult != TextToSpeech.SUCCESS) {
                     lastDiagnostic = "系统语音引擎拒绝播放请求（结果码=$queueResult），请检查系统 TTS 设置或换一个语音引擎"
                     SecureLog.w("AndroidTTS", "speak() queue failed, result=$queueResult")
-                    return@withTimeoutOrNull null
+                    return@speak null
                 }
                 deferred.await()
             } catch (e: Exception) {
                 lastDiagnostic = "系统语音引擎异常：${e.message ?: e.javaClass.simpleName}"
                 SecureLog.e("AndroidTTS", "speak error", e)
-                return@withTimeoutOrNull null
+                return@speak null
             }
             if (succeeded.get()) {
                 lastDiagnostic = null
@@ -69,7 +68,7 @@ class AndroidTtsProvider : TtsProviderInterface {
             }
         }
         if (result == null && lastDiagnostic == null) {
-            lastDiagnostic = "系统语音引擎合成超时（超过 ${TimeoutBudgets.TTS_SYNTH_MS / 1000}秒未响应），请检查是否安装了可用的语音引擎"
+            lastDiagnostic = "系统语音引擎没有播放成功，请检查是否安装了可用的语音引擎"
         }
         return result
     }
