@@ -56,6 +56,14 @@ class ChatRepository(private val chatMessageDao: ChatMessageDao) {
             .reversed()
             .also { recentCache[companionId] = it }
 
+    /**
+     * 某个时间之后的消息（时间正序），最多取最新的 [limit] 条。
+     * 不写聊天页的首屏缓存：摘要、撤回、重新生成这类内部读取用。
+     */
+    suspend fun getMessagesAfterSync(companionId: Long, after: Long, limit: Int): List<ChatMessage> =
+        chatMessageDao.getMessagesAfterSync(companionId, after, limit)
+            .map { ChatMessageCrypto.decryptFromStorage(it) }
+
     suspend fun getMessagesBeforeSync(companionId: Long, beforeTimestamp: Long, limit: Int): List<ChatMessage> =
         chatMessageDao.getMessagesBeforeSync(companionId, beforeTimestamp, limit)
             .map { ChatMessageCrypto.decryptFromStorage(it) }

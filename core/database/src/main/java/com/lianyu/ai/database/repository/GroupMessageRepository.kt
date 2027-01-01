@@ -15,7 +15,6 @@ class GroupMessageRepository(private val groupMessageDao: GroupMessageDao) {
     suspend fun sendMessage(message: GroupMessage): Long =
         groupMessageDao.insertMessage(ChatMessageCrypto.encryptForStorage(message))
 
-    suspend fun deleteMessage(message: GroupMessage) = groupMessageDao.deleteMessage(message)
 
     suspend fun clearGroupHistory(groupId: Long) = groupMessageDao.deleteMessagesForGroup(groupId)
 
