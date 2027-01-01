@@ -113,6 +113,8 @@ import com.lianyu.ai.uicommon.component.ChatTimeDivider
 import com.lianyu.ai.uicommon.component.rememberChatNoticeState
 import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ChatConstants
+import com.lianyu.ai.common.LocalModelQueue
+import com.lianyu.ai.network.tts.TtsStuck
 import com.lianyu.ai.feature.groupchat.GroupChatViewModel
 import com.lianyu.ai.feature.groupchat.GroupChatViewModelFactory
 import kotlinx.coroutines.Dispatchers
@@ -145,7 +147,9 @@ fun GroupChatScreen(
     val companions by viewModel.allCompanions.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
-    val isSummarizing by viewModel.isSummarizing.collectAsState()
+    val isQueued by viewModel.isQueued.collectAsState()
+    val pendingSummaries by LocalModelQueue.pendingSummaries.collectAsState()
+    val voiceStuck by TtsStuck.stuck.collectAsState()
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val systemInDarkTheme = isSystemInDarkTheme()
@@ -565,10 +569,16 @@ fun GroupChatScreen(
             }
         }
 
-        // 顶部状态行：出问题 > 正在整理摘要 > 正在输入；都没有时显示群名
+        // 顶部状态行：出问题 > 正在整理摘要/排队中 > 正在输入 > 语音卡死；都没有时显示群名
         val typingText = stringResource(R.string.group_typing)
         val topStatus = notice.current?.text
-            ?: if (isSummarizing) "正在整理摘要…" else if (isLoading) typingText else null
+            ?: when {
+                isQueued && LocalModelQueue.summaryKey(group = true, id = groupId) in pendingSummaries -> "正在整理摘要…"
+                isQueued -> "排队中"
+                isLoading -> typingText
+                voiceStuck -> TtsStuck.MESSAGE
+                else -> null
+            }
 
         // Floating top bar - overlay
         Column(
