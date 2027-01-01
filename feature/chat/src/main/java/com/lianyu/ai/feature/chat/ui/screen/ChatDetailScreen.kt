@@ -733,7 +733,7 @@ private fun BreezeVoicePicker(chosen: String, onChoose: (String) -> Unit) {
         )
         if (state.voices.isEmpty()) {
             Text(
-                "还没有自定义音色，到 总设置 → 语音 → Breeze 里添加。现在用模型自带的声音。",
+                "还没有自定义音色，到 总设置 → 语音 → Breeze 里添加。添加前只显示文字，不出语音。",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
@@ -741,7 +741,7 @@ private fun BreezeVoicePicker(chosen: String, onChoose: (String) -> Unit) {
             if (defaultId == null) {
                 BreezeVoiceOption(
                     title = "跟随语音页",
-                    subtitle = "语音页未选定音色，用模型自带的声音",
+                    subtitle = "语音页未选定音色，不出语音",
                     selected = pinned == null,
                     onClick = { onChoose("") }
                 )

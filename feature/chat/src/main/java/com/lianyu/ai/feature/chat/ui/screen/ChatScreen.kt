@@ -120,6 +120,8 @@ import com.lianyu.ai.uicommon.component.ChatInputExtensionPanel
 import com.lianyu.ai.uicommon.component.StickerPanel
 import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ChatConstants
+import com.lianyu.ai.common.LocalModelQueue
+import com.lianyu.ai.network.tts.TtsStuck
 import com.lianyu.ai.uicommon.component.ChatStatusText
 import com.lianyu.ai.uicommon.component.ChatTimeDivider
 import com.lianyu.ai.uicommon.component.rememberChatNoticeState
@@ -217,11 +219,20 @@ fun ChatScreen(
     val replyState by viewModel.replyState.collectAsState()
     val isTyping = replyState.typing
     // 本地模式：下一条消息在等摘要做完时显示「正在整理摘要…」
-    val isSummarizing = replyState.summarizing
+    val isQueued = replyState.queued
+    val pendingSummaries by LocalModelQueue.pendingSummaries.collectAsState()
+    val voiceStuck by TtsStuck.stuck.collectAsState()
     // 文字排队或生成期间（含追问）：发送键置灰、长按菜单打不开
     val isReplyBusy = replyState.busy
     // 只有最新一轮（我最后发的那条和她的回复）有长按菜单；「重新生成」只在她的回复上
     val latestReplyIds = remember(messages) { latestReply(messages).mapTo(HashSet()) { it.id } }
+    // 自己最新发的那条下面没有回复（生成失败、中途划掉了 App）时给"重试"
+    val retryId = remember(messages) {
+        val lastUser = messages.indexOfLast { it.isFromUser }
+        if (lastUser >= 0 && messages.drop(lastUser + 1).all { it.content.replace("\u200B", "").isBlank() }) {
+            messages[lastUser].id
+        } else null
+    }
     val latestRoundIds = remember(messages) {
         messages.drop(messages.indexOfLast { it.isFromUser }.coerceAtLeast(0)).mapTo(HashSet()) { it.id }
     }
@@ -492,6 +503,7 @@ fun ChatScreen(
                         // 撤回只在我的消息上（整轮一起撤）
                         onRecall = if (inLatestRound && message.isFromUser) viewModel::recallMessage else null,
                         onRegenerate = if (message.id in latestReplyIds) viewModel::regenerateMessage else null,
+                        onRetry = if (message.id == retryId) viewModel::retryMessage else null,
                         menuEnabled = !isReplyBusy,
                         onEditMessage = when {
                             !inLatestRound -> null
@@ -608,10 +620,16 @@ fun ChatScreen(
             }
         }
 
-        // 顶部状态行：出问题 > 正在整理摘要 > 对方正在输入；都没有时显示名字
+        // 顶部状态行：出问题 > 正在整理摘要/排队中 > 对方正在输入 > 语音卡死；都没有时显示名字
         val typingText = stringResource(R.string.typing)
         val topStatus = notice.current?.text
-            ?: if (isSummarizing) "正在整理摘要…" else if (isTyping) typingText else null
+            ?: when {
+                isQueued && LocalModelQueue.summaryKey(group = false, id = companionId) in pendingSummaries -> "正在整理摘要…"
+                isQueued -> "排队中"
+                isTyping -> typingText
+                voiceStuck -> TtsStuck.MESSAGE
+                else -> null
+            }
 
 // Floating top bar - overlay on top of messages
         Column(

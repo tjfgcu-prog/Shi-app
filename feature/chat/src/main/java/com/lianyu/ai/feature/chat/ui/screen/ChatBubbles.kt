@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material3.Icon
 
 import androidx.compose.material3.MaterialTheme
@@ -153,6 +154,8 @@ fun ChatBubble(
     /** 文字排队或生成期间为 false：长按菜单打不开（语音状态的长按不受影响） */
     menuEnabled: Boolean = true,
     onEditMessage: ((ChatMessage, String) -> Unit)? = null,
+    /** 自己最新发的那条下面没有回复时给：菜单里多一个"重试" */
+    onRetry: ((ChatMessage) -> Unit)? = null,
     onRetryVoice: ((ChatMessage) -> Unit)? = null,
     onCancelQueuedVoice: ((ChatMessage) -> Unit)? = null,
     adaptiveSizing: AdaptiveSizing,
@@ -180,10 +183,15 @@ fun ChatBubble(
             }
             showEditDialog = true
         })
+        if (onRetry != null) add(BubbleMenuItem("重试", Icons.Outlined.Replay) { onRetry(message) })
         if (onRegenerate != null) add(BubbleMenuItem("重新生成", Icons.Outlined.Refresh) { onRegenerate(message) })
         if (onRecall != null) add(BubbleMenuItem("撤回", Icons.Outlined.DeleteOutline) { onRecall(message) })
     }
     val hasLongPressMenu = menuEnabled && menuItems.isNotEmpty()
+    // 菜单开着时对方开始追问（或别的生成）：直接关掉，之后不会自己弹回来
+    LaunchedEffect(hasLongPressMenu) {
+        if (!hasLongPressMenu) showMenu = false
+    }
 
     // 长按语音条位置的状态文字：失败 → 重新合成；排队中 → 停止排队；正在合成 → 不响应
     fun voiceStatusLongClick(status: VoiceSynthStatus): (() -> Unit)? = when (status) {
