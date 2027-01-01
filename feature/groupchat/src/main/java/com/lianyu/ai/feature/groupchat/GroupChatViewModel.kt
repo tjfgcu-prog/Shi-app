@@ -11,6 +11,7 @@ import com.lianyu.ai.database.AppDatabase
 
 import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.ChatConstants
+import com.lianyu.ai.common.LocalModelQueue
 
 import com.lianyu.ai.database.model.ChatGroup
 import com.lianyu.ai.database.model.ChatMessage
@@ -145,19 +146,9 @@ class GroupChatViewModel(
         ServiceRegistry.getOrThrow(SummaryProvider::class.java)
     }
 
-    // 本地模式：上一轮触发的摘要还没做完时，这条消息要先等它，期间聊天里显示「正在整理摘要…」
-    private val _isSummarizing = MutableStateFlow(false)
-    val isSummarizing: StateFlow<Boolean> = _isSummarizing.asStateFlow()
-
-    private suspend fun awaitLocalSummary() {
-        if (!summaryProvider.localSummaryBusy.value) return
-        _isSummarizing.value = true
-        try {
-            summaryProvider.awaitLocalSummaryIdle()
-        } finally {
-            _isSummarizing.value = false
-        }
-    }
+    // 本地模式：这一轮在本地模型队列里等着（在等本群摘要时聊天里显示「正在整理摘要…」，否则「排队中」）
+    private val _isQueued = MutableStateFlow(false)
+    val isQueued: StateFlow<Boolean> = _isQueued.asStateFlow()
 
     /**
      * 摘要：把这一轮记一轮。一轮 = 用户这条消息 + 这条消息之后群里成员发的话（按成员合并成一段）。
@@ -299,17 +290,28 @@ class GroupChatViewModel(
                 val userMentionedIds = MentionParser.extractMentionedCharacterIds(normalizedContent, activeCompanions)
                 Log.d("GroupChatMention", "用户提及角色IDs: $userMentionedIds, 原文: $content → 标准化: $normalizedContent")
 
-                // 本地模式：摘要排队中就先等它做完（超时或失败会放行）；云端摘要在后台并行，不等
-                if (appSettingsStore.getAiModeLocal()) awaitLocalSummary()
-
-                runMultiRoundDispatch(activeCompanions, userMentionedIds)
-                recordSummaryTurn(userMessage)
+                if (appSettingsStore.getAiModeLocal()) {
+                    // 整轮群回复算本地模型队列里的一个任务（摘要优先，其余按先后）
+                    LocalModelQueue.withTurn(
+                        LocalModelQueue.Priority.TEXT,
+                        onQueued = { _isQueued.value = true },
+                        onStart = { _isQueued.value = false }
+                    ) {
+                        ServiceRegistry.get(LocalModelProvider::class.java)?.awaitIdle()
+                        runMultiRoundDispatch(activeCompanions, userMentionedIds)
+                        recordSummaryTurn(userMessage) // 在让出位子前排上摘要，紧接着做
+                    }
+                } else {
+                    runMultiRoundDispatch(activeCompanions, userMentionedIds)
+                    recordSummaryTurn(userMessage)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("GroupChatViewModel", "sendMessage failed", e)
                 notifyProblem("消息发送失败: ${e.message?.take(50) ?: "未知错误"}")
             } finally {
+                _isQueued.value = false
                 _isLoading.value = false
                 isLoadingLock.set(false)
             }
@@ -497,85 +499,6 @@ class GroupChatViewModel(
         sendSplitAiMessages(safeContent, groupId, companion.id)
 
         Log.d("GroupChatM", "[${companion.name}] 第${round}轮回复完成 (${aiContent.length}字)")
-    }
-
-    private suspend fun generateAiReply(
-        companion: CompanionEntity,
-        allActiveCompanions: List<CompanionEntity>,
-        historySnapshot: List<GroupMessage>,
-        excludeCompanionIds: Set<Long> = emptySet()
-    ): String {
-        // 本地模式：走精简提示词，不用下面云端那套长提示词
-        if (appSettingsStore.getAiModeLocal()) {
-            return generateLocalGroupReply(companion, allActiveCompanions, historySnapshot, excludeCompanionIds)
-        }
-        val allHistory = historySnapshot.map { msg ->
-            ChatMessage(
-                id = msg.id,
-                companionId = msg.companionId,
-                content = msg.content,
-                isFromUser = msg.companionId == -1L,
-                timestamp = msg.timestamp
-            )
-        }
-
-        val history = if (excludeCompanionIds.isEmpty()) {
-            allHistory
-        } else {
-            allHistory.filter { it.companionId == -1L || !excludeCompanionIds.contains(it.companionId) }
-        }
-
-        val otherMembers = allActiveCompanions.filter { it.id != companion.id }
-        val groupContextBlock = MentionParser.buildGroupContextBlock(companion.name, otherMembers)
-
-        val otherMembersNames = otherMembers.map { it.name }.joinToString("、")
-        val currentUserName = userRepository.userName.first()
-
-        val recentSnapshots = buildRecentContextSnapshots(historySnapshot)
-        val mentionContextBlock = MentionParser.buildMentionContext(companion.name, recentSnapshots, currentUserName)
-        val summaryContext = summaryProvider.getSummaryContext(SummaryScope.GROUP, groupId)
-        // 这个群里该成员对用户的想法（群聊独有）
-        val attitude = memberProfileStore.get(groupId, companion.id)?.attitudeToUser.orEmpty().trim()
-
-        val baseSystemPrompt = buildString {
-            appendLine("你叫${companion.name}。这是你的微信聊天记录，你在群里跟朋友们聊天。")
-            appendLine("群里的人：你（${companion.name}）、$otherMembersNames、$currentUserName。")
-            appendLine("$currentUserName 是群主/管理员，其他人是群友。")
-            userRepository.getEffectiveSelfProfile(null).toPromptText().takeIf { it.isNotBlank() }?.let { appendLine(it) }
-            if (summaryContext.isNotBlank()) appendLine(summaryContext)
-            appendLine()
-            appendLine("说话要求：")
-            appendLine("- 像真人一样自然聊天，用口语、语气词、表情符号")
-            appendLine("- 可以@别人来点名或接话，但不要每条都@")
-            appendLine("- 不要重复自己说过的话，也不要复述别人的话")
-            appendLine("- 不知道说什么就发个表情包、或者简单回应一句")
-            appendLine("- 禁止：思考过程、内心独白、分析、总结、AI式回复")
-            val customPrompt = companion.systemPrompt?.trim().orEmpty()
-            val persona = companion.personality.trim()
-            if (customPrompt.isNotBlank()) {
-                appendLine(customPrompt)
-            } else if (persona.length >= 20) {
-                appendLine(persona)
-            } else {
-                appendLine("性格：$persona")
-                companion.age?.let { appendLine("年龄：${it}岁") }
-                companion.speakingStyle?.let { appendLine("说话风格：${it}") }
-                companion.backstory?.let { appendLine("背景：${it}") }
-            }
-            if (attitude.isNotBlank()) appendLine("你对${currentUserName}的想法：$attitude")
-            appendLine()
-            appendLine(groupContextBlock)
-            if (mentionContextBlock.isNotBlank()) {
-                appendLine()
-                appendLine(mentionContextBlock)
-            }
-        }
-
-        val companionNameMap = allActiveCompanions.associate { it.id to it.name }
-        return aiServiceProvider.sendMessageWithCustomSystem(
-            companion.toAiCompanionInfo(), historySnapshot.map { it.toAiChatMessage() },
-            baseSystemPrompt, companionNameMap = companionNameMap
-        )
     }
 
     /**
