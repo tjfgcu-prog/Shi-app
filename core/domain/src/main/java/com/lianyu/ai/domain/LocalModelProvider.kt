@@ -7,6 +7,9 @@ package com.lianyu.ai.domain
 interface LocalModelProvider {
     suspend fun isAvailable(): Boolean
     suspend fun generateResponse(prompt: String, context: String): String
+
+    /** 等引擎空出来：上一个超时放弃的生成可能还在算。排到队后先调它，再开始计时。 */
+    suspend fun awaitIdle()
     
     fun getModelName(): String
     fun getModelVersion(): String

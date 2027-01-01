@@ -1,7 +1,5 @@
 package com.lianyu.ai.domain
 
-import kotlinx.coroutines.flow.StateFlow
-
 /** 摘要的归属：单聊（按角色）或群聊（按群，每个群一份）。 */
 enum class SummaryScope { COMPANION, GROUP }
 
@@ -16,14 +14,16 @@ class SummaryRound(val userText: String, val replyText: String)
  * - 单聊：用户开始第 6 轮时摘前面 5 轮，内容按那时聊天记录里的样子（编辑、重新生成、撤回都算进去）；
  * - 群聊：每累积 5 轮就摘。
  *
+ * 单聊写成角色第一人称的回忆（标题「【我的回忆】」），群聊是第三人称的记录（标题「【摘要】」）。
+ *
  * 用哪个模型严格跟随全局模式（AI 页「云端或本地」）：
  * - 云端模式：后台并行生成，不让用户等，摘要最多 1000 字；
- * - 本地模式：排队，用已加载的 GGUF 生成，摘要最多 400 字；本地摘要没做完时，下一条消息要先等。
+ * - 本地模式：进本地模型队列（摘要优先），用已加载的 GGUF 生成，摘要最多 400 字。
  * 由 feature:summary 实现。
  */
 interface SummaryProvider {
 
-    /** 注入提示词用的摘要块（带「【摘要】」标题）；还没有摘要时返回空串。 */
+    /** 注入提示词用的摘要块（带标题）；还没有摘要时返回空串。 */
     suspend fun getSummaryContext(scope: SummaryScope, id: Long): String
 
     /** 摘要原文，没有则返回空串（摘要页、备份导出用）。 */
@@ -52,12 +52,17 @@ interface SummaryProvider {
      * 单聊：交来 [since]（刚读到的 [getCoveredUntil]）之后、不含当前这一轮的那些轮次。满 5 轮就开始摘要，
      * 成功后覆盖时间挪到 [until]（这些轮次最后一条消息的时间戳）。期间覆盖时间变过就丢弃这次结果。
      * 不满 5 轮、在冷却或已在摘要时什么都不做，下一轮再交。
+     *
+     * @param userName 「我的信息」里的姓名，没填传空串
+     * @param userNote 「补充说明」（角色单独开了就用单独的），里面可能写着角色怎么称呼用户
      */
-    suspend fun summarizeRounds(companionId: Long, ownerName: String, rounds: List<SummaryRound>, since: Long, until: Long)
-
-    /** 本地模式：有摘要在排队或生成时为 true（聊天里据此显示「正在整理摘要…」）。 */
-    val localSummaryBusy: StateFlow<Boolean>
-
-    /** 挂起直到本地摘要队列空闲。内部有超时保护，超时就放行，不会卡住聊天。 */
-    suspend fun awaitLocalSummaryIdle()
+    suspend fun summarizeRounds(
+        companionId: Long,
+        ownerName: String,
+        userName: String,
+        userNote: String,
+        rounds: List<SummaryRound>,
+        since: Long,
+        until: Long
+    )
 }
