@@ -1996,7 +1996,7 @@ class AiService(context: Context) : AiServiceProvider {
     override suspend fun callSummary(prompt: String): String {
         val config = resolveConfig() ?: return ""
         val messages = listOf(
-            Message("system", "你是对话记录员，只输出摘要正文。"),
+            Message("system", "只输出要求的正文，不要解释。"),
             Message("user", prompt)
         )
         return try {
