@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.lianyu.ai.common.AppLog
 import com.lianyu.ai.common.AppSettingsStore
+import com.lianyu.ai.common.LocalModelQueue
 import com.lianyu.ai.common.TimeoutBudgets
 import com.lianyu.ai.domain.AiServiceProvider
 import com.lianyu.ai.domain.LocalModelProvider
@@ -16,24 +17,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 摘要管理器：单聊每个角色一份、群聊每个群一份，滚动摘要。
  *
  * 每 5 轮就把「旧摘要 + 新轮次」合成新摘要（单聊在第 6 轮开始时摘前 5 轮，群聊记满 5 轮就摘）。用哪个模型严格跟随全局模式：
- * 云端模式后台并行（不让用户等，最多 1000 字）；本地模式全局排队、一次只做一个（最多 400 字），
- * 本地摘要没做完时 [localSummaryBusy] 为 true，聊天里据此提示并让下一条消息先等。
+ * 云端模式后台并行（不让用户等，最多 1000 字）；本地模式进 [LocalModelQueue]，优先于文字生成（最多 400 字）。
+ * 单聊写成角色第一人称的回忆。
  * 摘要有自己的超时，超时或失败就放弃、沿用旧摘要，5 分钟后才会再试，不会卡住聊天。
  */
 class SummaryManager(private val context: Context) : SummaryProvider {
@@ -45,7 +41,8 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         private const val MAX_CHARS_CLOUD = 1000
         private const val MAX_CHARS_LOCAL = 400
         private const val RETRY_COOLDOWN_MS = 5L * 60 * 1000
-        private const val SYSTEM = "你是对话记录员，只输出摘要正文，不要解释。"
+        private const val GROUP_SYSTEM = "你是对话记录员，只输出摘要正文，不要解释。"
+        private const val MEMORY_SYSTEM = "只输出回忆正文，不要解释。"
         private val BAD_MARKERS = listOf("揭示", "暗示", "探索", "还没解决", "第三人称")
 
         /** 送去摘要的每段文字的截取长度：本地模型上下文有限，云端放宽。 */
@@ -54,12 +51,12 @@ class SummaryManager(private val context: Context) : SummaryProvider {
         private const val CLOUD_USER_CHARS = 500
         private const val CLOUD_REPLY_CHARS = 1000
 
+        /** 补充说明最多带多少字进回忆提示词（只为认称呼）。 */
+        private const val USER_NOTE_CHARS = 200
+
         /** 本地摘要：给提示词模板、示例和回复留出的字数（字数当 token 估），以及待摘要轮次至少给的预算。 */
         private const val SUMMARY_LOCAL_RESERVE = 1200
         private const val MIN_TURNS_BUDGET = 400
-
-        /** 等待本地摘要队列时，在摘要自身超时之外多留的余量。 */
-        private const val AWAIT_MARGIN_MS = 30_000L
     }
 
     private val store = SummaryStore(context)
@@ -74,12 +71,6 @@ class SummaryManager(private val context: Context) : SummaryProvider {
 
     /** 摘要失败后的冷却截止时间。 */
     private val retryAt = ConcurrentHashMap<String, Long>()
-
-    /** 本地摘要全局排队：本地模型一次只能做一个。 */
-    private val localQueue = Mutex()
-    private val localPending = AtomicInteger(0)
-    private val _localSummaryBusy = MutableStateFlow(false)
-    override val localSummaryBusy: StateFlow<Boolean> = _localSummaryBusy.asStateFlow()
 
     // dbg：只写状态、数量，不带聊天/摘要内容；dbgContent：带摘要原文等内容，只有 debug 包记录。
     private fun dbg(msg: String) = AppLog.diag(TAG, msg)
@@ -106,7 +97,11 @@ class SummaryManager(private val context: Context) : SummaryProvider {
     override suspend fun getSummaryContext(scope: SummaryScope, id: Long): String =
         withContext(Dispatchers.IO) {
             val summary = load(scope, id)?.summary.orEmpty()
-            if (summary.isBlank()) "" else "【摘要】\n$summary"
+            when {
+                summary.isBlank() -> ""
+                scope == SummaryScope.GROUP -> "【摘要】\n$summary"
+                else -> "【我的回忆】\n$summary"
+            }
         }
 
     override suspend fun getSummary(scope: SummaryScope, id: Long): String =
@@ -188,6 +183,8 @@ class SummaryManager(private val context: Context) : SummaryProvider {
     override suspend fun summarizeRounds(
         companionId: Long,
         ownerName: String,
+        userName: String,
+        userNote: String,
         rounds: List<SummaryRound>,
         since: Long,
         until: Long
@@ -203,21 +200,22 @@ class SummaryManager(private val context: Context) : SummaryProvider {
                     if (load(scope, companionId) == null) put(scope, companionId, SummaryState())
                 }
             }
-            launchSummary(scope, companionId, ownerName, local, source = { turns }) { current, _, summary ->
+            val speaker = Speaker(ownerName, userName.trim().ifBlank { "对方" }, userNote.trim().take(USER_NOTE_CHARS))
+            launchSummary(scope, companionId, speaker, local, source = { turns }) { current, _, summary ->
                 // 覆盖时间变过（这批已经被别的一次摘过，或摘要被重置），丢弃
                 if (current.coveredUntil != since) null else current.copy(summary = summary, coveredUntil = until)
             }
         }.onFailure { logE("单聊摘要失败", it) }
     }
 
-    /**
-     * 触发一次摘要。本地模式在这里（调用线程上）就把「忙」标志置位，
-     * 保证紧接着发来的下一条消息一定能看到「正在整理摘要…」并等待。
-     */
+    /** 单聊回忆里"我"是谁、怎么称呼对方；群聊摘要传 null。 */
+    private class Speaker(val owner: String, val userName: String, val userNote: String)
+
+    /** 触发一次摘要。本地模式进本地模型队列，排在所有文字生成前面。 */
     private fun launchSummary(
         scope: SummaryScope,
         id: Long,
-        ownerName: String?,
+        speaker: Speaker?,
         local: Boolean,
         source: (SummaryState) -> List<String>,
         commit: (current: SummaryState, batch: List<String>, summary: String) -> SummaryState?
@@ -231,32 +229,25 @@ class SummaryManager(private val context: Context) : SummaryProvider {
             dbg("[摘要] 已有摘要在进行，跳过 $key")
             return
         }
-        if (local) {
-            localPending.incrementAndGet()
-            _localSummaryBusy.value = true
-        }
         ioScope.launch {
             try {
-                if (local) localQueue.withLock { summarize(scope, id, ownerName, key, true, source, commit) }
-                else summarize(scope, id, ownerName, key, false, source, commit)
+                if (local) {
+                    LocalModelQueue.withTurn(
+                        LocalModelQueue.Priority.SUMMARY,
+                        pendingSummary = LocalModelQueue.summaryKey(scope == SummaryScope.GROUP, id)
+                    ) {
+                        ServiceRegistry.get(LocalModelProvider::class.java)?.awaitIdle()
+                        summarize(scope, id, speaker, key, true, source, commit)
+                    }
+                } else {
+                    summarize(scope, id, speaker, key, false, source, commit)
+                }
             } catch (e: Exception) {
                 logE("摘要异常 $key", e)
             } finally {
                 summarizing.remove(key)
-                if (local && localPending.decrementAndGet() <= 0) {
-                    localPending.set(0)
-                    _localSummaryBusy.value = false
-                }
             }
         }
-    }
-
-    override suspend fun awaitLocalSummaryIdle() {
-        if (!_localSummaryBusy.value) return
-        val finished = withTimeoutOrNull(TimeoutBudgets.SUMMARY_LOCAL_MS + AWAIT_MARGIN_MS) {
-            _localSummaryBusy.first { !it }
-        }
-        if (finished == null) dbg("[摘要] 等待本地摘要超时，放行聊天")
     }
 
     /** 本地模型当前加载的上下文长度（token）；读不到时按最小的 4K 算。 */
@@ -267,37 +258,53 @@ class SummaryManager(private val context: Context) : SummaryProvider {
     }
 
     private fun buildPrompt(
-        scope: SummaryScope,
-        ownerName: String?,
+        speaker: Speaker?,
         oldSummary: String,
         batch: List<String>,
         maxChars: Int
     ): String = buildString {
-        appendLine("把新对话并入旧摘要，写出更新后的摘要。只记录发生了什么：谁说了什么、做了什么、约定了什么。")
-        appendLine("不要评价，不要分析，不要猜测心理，${maxChars}字以内。")
-        appendLine("不要照抄原话，不要使用引号，用自己的话概括。")
-        appendLine()
-        appendLine("示例：")
-        if (scope == SummaryScope.GROUP) {
+        if (speaker == null) {
+            appendLine("把新对话并入旧摘要，写出更新后的摘要。只记录发生了什么：谁说了什么、做了什么、约定了什么。")
+            appendLine("不要评价，不要分析，不要猜测心理，${maxChars}字以内。")
+            appendLine("不要照抄原话，不要使用引号，用自己的话概括。")
+            appendLine()
+            appendLine("示例：")
             appendLine("旧摘要：（无）")
             appendLine("新对话：")
             appendLine("用户：我今天考试没考好。")
             appendLine("小林：别难过，晚上我们一起吃饭吧。")
             appendLine("小周：我也去！")
             appendLine("更新后的摘要：用户说自己今天考试没考好，小林安慰了用户并约晚上一起吃饭，小周也说要去。")
+            appendLine()
+            appendLine("旧摘要：${oldSummary.ifBlank { "（无）" }}")
+            appendLine("新对话：")
+            batch.forEach { appendLine(it) }
+            append("更新后的摘要：")
         } else {
-            val name = ownerName ?: "对方"
-            appendLine("旧摘要：用户第一次来找${name}聊天。")
+            val me = speaker.owner
+            val you = speaker.userName
+            appendLine("你是$me。把新对话并入旧回忆，用第一人称「我」写一段简洁的回忆。")
+            appendLine("只写发生过的事，可以带一点自己当时的心情；不要编造，不要分析或猜测对方的心理。")
+            if (speaker.userNote.isBlank()) {
+                appendLine("称呼对方为「$you」。")
+            } else {
+                appendLine("对方的补充说明：${speaker.userNote}")
+                appendLine("如果补充说明里写了你怎么称呼对方，就用那个称呼；没写就称呼「$you」。")
+            }
+            appendLine("${maxChars}字以内。不要照抄原话，不要使用引号。")
+            appendLine()
+            appendLine("示例：")
+            appendLine("旧回忆：（无）")
             appendLine("新对话：")
             appendLine("用户：我今天考试没考好。")
-            appendLine("${name}：别难过，我陪你。")
-            appendLine("更新后的摘要：用户第一次来找${name}聊天，说自己今天考试没考好，${name}安慰了用户，说会陪着用户。")
+            appendLine("$me：别难过，我陪你。")
+            appendLine("更新后的回忆：${you}说今天考试没考好，我有点心疼，安慰了${you}，说会陪着。")
+            appendLine()
+            appendLine("旧回忆：${oldSummary.ifBlank { "（无）" }}")
+            appendLine("新对话：")
+            batch.forEach { appendLine(it) }
+            append("更新后的回忆：")
         }
-        appendLine()
-        appendLine("旧摘要：${oldSummary.ifBlank { "（无）" }}")
-        appendLine("新对话：")
-        batch.forEach { appendLine(it) }
-        append("更新后的摘要：")
     }
 
     /**
@@ -305,15 +312,15 @@ class SummaryManager(private val context: Context) : SummaryProvider {
      * 超时只是不再等：原生推理没法在中途安全打断，让它自己跑完（期间本地模型的互斥锁一直被占着，
      * 不会有两条生成同时进原生层）。
      */
-    private suspend fun generateLocalWaiting(local: LocalModelProvider, prompt: String): String? {
-        val job = ioScope.async { local.generateResponse(prompt, SYSTEM) }
+    private suspend fun generateLocalWaiting(local: LocalModelProvider, prompt: String, system: String): String? {
+        val job = ioScope.async { local.generateResponse(prompt, system) }
         return withTimeoutOrNull(TimeoutBudgets.SUMMARY_LOCAL_MS) { job.await() }
     }
 
     private suspend fun summarize(
         scope: SummaryScope,
         id: Long,
-        ownerName: String?,
+        speaker: Speaker?,
         key: String,
         local: Boolean,
         source: (SummaryState) -> List<String>,
@@ -334,12 +341,12 @@ class SummaryManager(private val context: Context) : SummaryProvider {
             val budget = localContextLength(localModel) - SUMMARY_LOCAL_RESERVE - snapshot.summary.length
             selectRecentTurns(batch, budget.coerceAtLeast(MIN_TURNS_BUDGET))
         } else batch
-        val prompt = buildPrompt(scope, ownerName, snapshot.summary, turnsForPrompt, maxChars)
+        val prompt = buildPrompt(speaker, snapshot.summary, turnsForPrompt, maxChars)
         dbg("[摘要] 开始 $key 待摘要=${batch.size}轮 送入=${turnsForPrompt.size}轮 提示词=${prompt.length}字 上限=${maxChars}字 通道=${if (local) "本地模型" else "云端API"}")
 
         val raw = runCatching {
             if (localModel != null) {
-                generateLocalWaiting(localModel, prompt)
+                generateLocalWaiting(localModel, prompt, if (speaker == null) GROUP_SYSTEM else MEMORY_SYSTEM)
             } else {
                 val api = ServiceRegistry.get(AiServiceProvider::class.java)
                 withTimeoutOrNull(TimeoutBudgets.SUMMARY_API_MS) { api?.callSummary(prompt) }
@@ -351,8 +358,9 @@ class SummaryManager(private val context: Context) : SummaryProvider {
             .replace(Regex("(?is)<think[^>]*>[\\s\\S]*?</think\\s*>"), "")
             .trim()
             .removePrefix("更新后的摘要：").removePrefix("更新后的摘要:")
+            .removePrefix("更新后的回忆：").removePrefix("更新后的回忆:")
             .replace(Regex("[\"“”]"), "")
-            .substringBefore("新对话").substringBefore("旧摘要")
+            .substringBefore("新对话").substringBefore("旧摘要").substringBefore("旧回忆")
         // 本地小模型常在摘要后接着胡写，遇到空行就截断；云端摘要较长，允许分段，只把连续空行并成换行
         text = if (local) text.substringBefore("\n\n") else text.replace(Regex("\\n{2,}"), "\n")
         val cleaned = text.trim().take(maxChars)
