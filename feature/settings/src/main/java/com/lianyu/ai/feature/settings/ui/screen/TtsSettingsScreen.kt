@@ -312,7 +312,9 @@ fun TtsSettingsScreen(
                                 }
                                 Button(
                                     onClick = { runTest() },
-                                    enabled = !previewBusy && !isTesting,
+                                    // Breeze 没选定自添加的音色时不能试听（不用模型原声）
+                                    enabled = !previewBusy && !isTesting &&
+                                        !(selectedProvider == TtsProvider.BREEZE && breezeState.selectedVoiceId == null),
                                     modifier = Modifier.weight(1f).height(48.dp),
                                     shape = RoundedCornerShape(16.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = PetalPrimaryContainer, contentColor = PetalOnPrimaryContainer)
@@ -647,14 +649,14 @@ private fun BreezeVoiceLibrary(
         Text("音色库", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = textPrimaryColor)
         Text(
             if (state.voices.isEmpty()) {
-                "还没有添加音色，现在用的是模型自带的声音。"
+                "还没有添加音色，添加前只显示文字，不出语音。"
             } else {
                 "点一下选定：选定的就是所有角色的默认音色，下面的\"试听\"也用它。角色详情页可以另选。"
             },
             fontSize = 12.sp, color = textSecondaryColor
         )
         if (state.voices.isNotEmpty() && state.selectedVoiceId == null) {
-            Text("未选定音色（当前用模型自带的声音）", fontSize = 12.sp, color = PetalPrimary)
+            Text("未选定音色（不出语音）", fontSize = 12.sp, color = PetalPrimary)
         }
 
         state.voices.forEach { voice ->
