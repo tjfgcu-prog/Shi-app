@@ -1,30 +1,28 @@
 package com.lianyu.ai.feature.chat.voice
 
 import com.lianyu.ai.common.AppLog
+import com.lianyu.ai.common.LocalModelQueue
 import com.lianyu.ai.common.VoiceMessageCodec
 import com.lianyu.ai.database.repository.ChatRepository
 import com.lianyu.ai.network.tts.CrispAsrTtsProvider
 import com.lianyu.ai.network.tts.SherpaLocalTtsProvider
+import com.lianyu.ai.network.tts.TtsStuck
 import com.lianyu.ai.network.tts.VoiceAudioStore
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 聊天语音的合成队列（进程级，不随聊天页销毁而取消）。
  *
  * - 所有聊天语音（新回复、编辑后重新合成、长按"对方还在思考"重新合成）都排进同一条队伍，
  *   先到先合成，一次只合成一条，后来的排在最后，不会插队。
+ * - 本地语音排在本地文字和摘要后面：它们都做完才开下一条（[LocalModelQueue]）；开始后来了文字照样同时跑。
  * - 队首那条显示"正在说话……"，后面排队的显示"准备说……"，失败的显示"对方还在思考"，
  *   状态都记在 [VoiceSynthState] 里。
- * - 每一条都有自己的兜底（见 [synthesizeWithWatchdog]）：超时只放弃这一条并标记失败，
- *   下一条照常开始合成，不会因为前一条拖死后面的。
+ * - 正常合成不限时；引擎报错这一条立即失败。引擎卡死（[TtsStuck]）后，这条和之后的都按失败处理。
  */
 object VoiceSynthQueue {
     private class Task(
@@ -37,9 +35,6 @@ object VoiceSynthQueue {
         /** 消息已被删除/清空：这条的结果和状态都不再需要 */
         @Volatile
         var discarded = false
-
-        /** 兜底超时放弃的原因（引擎自己返回失败时为 null），只用于写日志 */
-        var failure: String? = null
     }
 
     /** 诊断日志：正式包也会记录，所以只写消息编号、状态、耗时，不写聊天内容。 */
@@ -66,13 +61,9 @@ object VoiceSynthQueue {
                 return
             }
             pending.addLast(Task(messageId, companionId, text, controller, repository))
-            val idle = !workerRunning
-            VoiceSynthState.set(
-                messageId,
-                companionId,
-                if (idle) VoiceSynthStatus.SYNTHESIZING else VoiceSynthStatus.WAITING
-            )
-            if (idle) {
+            // 真正开始时才显示"正在说话……"
+            VoiceSynthState.set(messageId, companionId, VoiceSynthStatus.WAITING)
+            if (!workerRunning) {
                 workerRunning = true
                 scope.launch { runWorker() }
             }
@@ -122,13 +113,16 @@ object VoiceSynthQueue {
 
     private suspend fun runWorker() {
         while (true) {
-            val task = synchronized(lock) {
-                val next = pending.removeFirstOrNull()
-                current = next
+            val head = synchronized(lock) {
+                val next = pending.firstOrNull()
                 if (next == null) workerRunning = false
                 next
             } ?: return
-            // 轮到这一条了（排队时显示的是"准备说……"）
+            // 本地语音等文字和摘要都做完再开下一条；等的时候它还在队里，可以"停止排队"
+            if (!head.controller.isCloudVoice && !TtsStuck.stuck.value) LocalModelQueue.awaitIdle()
+            val task = synchronized(lock) {
+                pending.removeFirstOrNull().also { current = it }
+            } ?: continue
             if (!task.discarded) {
                 VoiceSynthState.set(task.messageId, task.companionId, VoiceSynthStatus.SYNTHESIZING)
             }
@@ -144,12 +138,13 @@ object VoiceSynthQueue {
             return
         }
         val startedAt = System.currentTimeMillis()
+        var failure: String? = null
         val result = try {
-            synthesizeWithWatchdog(task)
+            task.controller.synthesizeVoiceReply(task.text)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            task.failure = "合成过程出现异常：${e.message}"
+            failure = "合成过程出现异常：${e.message}"
             null
         }
 
@@ -161,7 +156,8 @@ object VoiceSynthQueue {
         }
         if (result == null) {
             VoiceSynthState.set(task.messageId, task.companionId, VoiceSynthStatus.FAILED)
-            val reason = task.failure ?: CrispAsrTtsProvider.lastError ?: SherpaLocalTtsProvider.lastError ?: "引擎返回失败"
+            val reason = if (TtsStuck.stuck.value) TtsStuck.MESSAGE
+                else failure ?: CrispAsrTtsProvider.lastError ?: SherpaLocalTtsProvider.lastError ?: "引擎返回失败"
             log("合成失败 id=${task.messageId}，已改成「对方还在思考」，原因=$reason")
             return
         }
@@ -185,59 +181,5 @@ object VoiceSynthQueue {
             log("合成好了但消息已不存在，结果作废 id=${task.messageId}")
         }
         VoiceSynthState.clear(task.messageId)
-    }
-
-    /**
-     * 单条兜底：从这条真正开始合成起，最多等 [ChatTtsController.synthTimeoutMs]。
-     *
-     * 本地语音引擎是底层原生代码，超时后没法强行打断它。所以超时只是"不再等它"：
-     * 这一条标记失败，队伍继续往下走；引擎那边晚到的结果直接作废（文件删掉）。
-     * 下一条会等引擎真正空出来（共用一把引擎锁）再开始，不会两条同时合成。
-     * 如果引擎一直被前一条占着，这一条在"等引擎"阶段同样最多等一个兜底时长，之后也会标记失败。
-     */
-    private suspend fun synthesizeWithWatchdog(task: Task): Pair<String, Int>? {
-        val timeoutMs = task.controller.synthTimeoutMs(task.text.length)
-        val started = CompletableDeferred<Unit>()
-        val abandoned = AtomicBoolean(false)
-
-        val job = scope.async {
-            val r = task.controller.synthesizeVoiceReply(task.text, beforeSynthesize = {
-                if (abandoned.get()) {
-                    false
-                } else {
-                    started.complete(Unit)
-                    true
-                }
-            })
-            if (abandoned.get()) {
-                // 这条早已超时放弃：引擎晚到的结果作废
-                r?.let {
-                    VoiceAudioStore.delete(it.first)
-                    log("超时放弃后引擎才返回，晚到的结果已作废 id=${task.messageId}")
-                }
-                null
-            } else {
-                r
-            }
-        }
-        // 合成没经过"开始"这一步就结束了（如文本清洗后为空）也算开始过
-        job.invokeOnCompletion { started.complete(Unit) }
-
-        // 第一段：等引擎空出来（前一条超时遗留的合成可能还占着）
-        if (withTimeoutOrNull(timeoutMs) { started.await() } == null) {
-            abandoned.set(true)
-            task.failure = "等引擎超过 ${timeoutMs / 1000} 秒（引擎被上一条超时遗留的合成占着），放弃"
-            return null
-        }
-        // 第二段：真正合成
-        val result = withTimeoutOrNull(timeoutMs) { job.await() }
-        if (result != null) return result
-        if (job.isCompleted) return null // 引擎自己返回了失败，不是超时
-
-        abandoned.set(true)
-        // 刚好在设置标记前一刻完成的：结果仍然有效
-        if (job.isCompleted) return job.await()
-        task.failure = "合成超过 ${timeoutMs / 1000} 秒，放弃这一条（引擎晚到的结果将作废）"
-        return null
     }
 }
