@@ -1,7 +1,6 @@
 package com.lianyu.ai.database.dao
 
 import androidx.room.Dao
-import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -23,9 +22,6 @@ interface GroupMessageDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: GroupMessage): Long
-
-    @Delete
-    suspend fun deleteMessage(message: GroupMessage): Int
 
     @Query("DELETE FROM group_messages WHERE groupId = :groupId")
     suspend fun deleteMessagesForGroup(groupId: Long): Int

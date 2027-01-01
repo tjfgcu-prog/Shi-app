@@ -21,6 +21,13 @@ interface ChatMessageDao {
     @Query("SELECT * FROM chat_messages WHERE companionId = :companionId ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecentMessagesSync(companionId: Long, limit: Int): List<ChatMessage>
 
+    /** 某个时间之后的消息（时间正序），最多取最新的 [limit] 条。 */
+    @Query(
+        "SELECT * FROM (SELECT * FROM chat_messages WHERE companionId = :companionId AND timestamp > :after " +
+            "ORDER BY timestamp DESC LIMIT :limit) ORDER BY timestamp ASC"
+    )
+    suspend fun getMessagesAfterSync(companionId: Long, after: Long, limit: Int): List<ChatMessage>
+
     @Query("SELECT * FROM chat_messages WHERE companionId = :companionId ORDER BY timestamp ASC")
     suspend fun getMessagesForCompanionSync(companionId: Long): List<ChatMessage>
 
