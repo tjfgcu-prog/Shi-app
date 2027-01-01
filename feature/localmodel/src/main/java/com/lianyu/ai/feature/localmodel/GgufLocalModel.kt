@@ -164,6 +164,11 @@ class GgufLocalModel(context: Context) {
         generateMutex.withLock { ensureLoaded(modelUri, contextLength, sampling) }
 
     /** 卸载模型释放内存。正在生成时会等这一条结束。 */
+    /** 等正在进行的生成结束。 */
+    suspend fun awaitIdle() {
+        generateMutex.withLock { }
+    }
+
     suspend fun unload() {
         generateMutex.withLock {
             status = LocalModelStatus.Unloading

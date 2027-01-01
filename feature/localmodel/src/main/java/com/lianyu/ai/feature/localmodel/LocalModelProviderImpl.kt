@@ -55,6 +55,8 @@ class LocalModelProviderImpl(context: Context) : LocalModelProvider {
 
     override suspend fun isAvailable(): Boolean = isGgufEnabled()
 
+    override suspend fun awaitIdle() = ggufModel.awaitIdle()
+
     override suspend fun generateResponse(prompt: String, context: String): String {
         val uri = ggufPrefs.getString("gguf_file_uri", null)
             ?: throw IllegalStateException("未选择 GGUF 模型文件")
